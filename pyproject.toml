@@ -1,0 +1,32 @@
+[build-system]
+requires = ["flit_core >=3.2,<4"]
+build-backend = "flit_core.buildapi"
+
+[project]
+name = "police_nonprofit_pipeline"
+version = "0.0.1"
+description = "A short description of the project."
+authors = [
+  { name = "UChicago Justice" },
+]
+
+readme = "README.md"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    
+]
+requires-python = "~=3.13.0"
+
+
+[tool.ruff]
+line-length = 99
+src = ["police_nonprofit_pipeline"]
+include = ["pyproject.toml", "police_nonprofit_pipeline/**/*.py"]
+
+[tool.ruff.lint]
+extend-select = ["I"]  # Add import sorting
+
+[tool.ruff.lint.isort]
+known-first-party = ["police_nonprofit_pipeline"]
+force-sort-within-sections = true
+
