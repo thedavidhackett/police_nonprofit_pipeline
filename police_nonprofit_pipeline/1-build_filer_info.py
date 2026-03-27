@@ -10,15 +10,24 @@ before the join without any extra configuration.
 """
 from __future__ import annotations
 
-import re
+import sys
 from pathlib import Path
-from uuid import uuid4
-
-import pandas as pd
-import pyarrow.parquet as pq
-from loguru import logger
 
 _PROJ_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_PROJ_ROOT))
+
+import pandas as pd
+from loguru import logger
+
+from police_nonprofit_pipeline.extraction import (
+    add_uuids,
+    coerce_object_columns,
+    find_files,
+    normalize_form,
+    read_columns,
+    read_part,
+)
+
 FILERS_DIR = _PROJ_ROOT / "data" / "raw" / "filers"
 OUTPUT_PATH = _PROJ_ROOT / "data" / "processed" / "raw_filer_info.parquet"
 
@@ -157,17 +166,16 @@ CROSSWALK_COLS = {
 
 # ── Form schemas ──────────────────────────────────────────────────────────────
 # List of (part_pattern, col_schema) pairs, header first (it anchors the join).
-# part_pattern is matched case-insensitively as `_<pattern>(_|$)` in the stem.
 
 FORM_SCHEMAS: dict[str, list[tuple[str, dict]]] = {
     "F990": [
-        ("header",   F990_HEADER),
-        ("part_i",   F990_PART_I),
-        ("part_iii", F990_PART_III),
-        ("part_v",   F990_PART_V),
-        ("part_viii",F990_PART_VIII),
-        ("part_ix",  F990_PART_IX),
-        ("part_x",   F990_PART_X),
+        ("header",    F990_HEADER),
+        ("part_i",    F990_PART_I),
+        ("part_iii",  F990_PART_III),
+        ("part_v",    F990_PART_V),
+        ("part_viii", F990_PART_VIII),
+        ("part_ix",   F990_PART_IX),
+        ("part_x",    F990_PART_X),
     ],
     "F990EZ": [
         ("header",   F990EZ_HEADER),
@@ -176,66 +184,11 @@ FORM_SCHEMAS: dict[str, list[tuple[str, dict]]] = {
         ("part_iii", F990EZ_PART_III),
     ],
     "PF990": [
-        ("header",   PF990_HEADER),
-        ("part_i",   PF990_PART_I),
-        ("part_ii",  PF990_PART_II),
+        ("header",  PF990_HEADER),
+        ("part_i",  PF990_PART_I),
+        ("part_ii", PF990_PART_II),
     ],
 }
-
-
-def normalize_form(form_dir: str) -> str | None:
-    """Map a form directory name to a canonical schema key, or None to skip."""
-    upper = form_dir.upper()
-    if upper.startswith("F990EZ"):
-        return "F990EZ"
-    if upper == "F990":
-        return "F990"
-    if upper == "PF990":
-        return "PF990"
-    return None
-
-
-def find_files(directory: Path, part: str) -> list[Path]:
-    """Find parquet files for *part*, case-insensitively, including _ListB variants.
-
-    Uses `_<part>(_|$)` so that e.g. 'part_i' doesn't match 'part_iii'.
-    """
-    pattern = re.compile(rf"_{re.escape(part)}(?:_|$)", re.IGNORECASE)
-    return sorted(p for p in directory.glob("*.parquet") if pattern.search(p.stem))
-
-
-def find_crosswalk(directory: Path) -> Path | None:
-    for p in directory.glob("*.parquet"):
-        if p.stem.upper() == "CROSSWALK":
-            return p
-    return None
-
-
-def read_columns(filepath: Path, col_schema: dict[str, str]) -> pd.DataFrame:
-    """Read only needed columns from a parquet file, matched case-insensitively."""
-    file_cols_upper = {c.upper(): c for c in pq.read_schema(filepath).names}
-    col_map = {
-        file_cols_upper[key]: output
-        for key, output in col_schema.items()
-        if key in file_cols_upper
-    }
-    if not col_map:
-        return pd.DataFrame()
-    df = pd.read_parquet(filepath, columns=list(col_map.keys()))
-    df = df.rename(columns=col_map)
-    df["xml_document_id"] = df["xml_document_id"].astype(str)
-    return df
-
-
-def read_part(directory: Path, part: str, col_schema: dict[str, str]) -> pd.DataFrame | None:
-    """Read and concatenate all files matching *part* (handles _ListB variants)."""
-    files = find_files(directory, part)
-    if not files:
-        return None
-    frames = [f for f in (read_columns(p, col_schema) for p in files) if not f.empty]
-    if not frames:
-        return None
-    return pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
 
 
 # ── Transformations ───────────────────────────────────────────────────────────
@@ -272,19 +225,19 @@ def transform_is_last_return(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def add_uuids(df: pd.DataFrame) -> pd.DataFrame:
-    df["id"] = [str(uuid4()) for _ in range(len(df))]
-    return df
-
-
 # ── Extraction ────────────────────────────────────────────────────────────────
+
+def find_crosswalk(directory: Path) -> Path | None:
+    for p in directory.glob("*.parquet"):
+        if p.stem.upper() == "CROSSWALK":
+            return p
+    return None
+
 
 def read_form_batch(directory: Path, form_type: str, batch_year: str) -> pd.DataFrame | None:
     """Read, join, and label filer data from one (batch, form) directory."""
-    schema = FORM_SCHEMAS[form_type]
-
     parts = [
-        df for part_name, col_schema in schema
+        df for part_name, col_schema in FORM_SCHEMAS[form_type]
         if (df := read_part(directory, part_name, col_schema)) is not None
     ]
 
@@ -334,7 +287,7 @@ def build_filer_info(
                 all_frames.append(df)
 
     if not all_frames:
-        logger.error("No data extracted — check that parquet files exist in {filers_dir}")
+        logger.error(f"No data extracted — check that parquet files exist in {filers_dir}")
         return
 
     logger.info(f"Concatenating {len(all_frames)} batches ...")
@@ -345,11 +298,7 @@ def build_filer_info(
     result = transform_is_last_return(result)
     result = add_uuids(result)
     result = result.drop(columns=["init_ret_cbx"], errors="ignore")
-
-    # Coerce object columns with mixed types (e.g. datetime vs string across
-    # batches) to nullable string so PyArrow can serialize them uniformly.
-    for col in result.select_dtypes(include=["object", "str"]).columns:
-        result[col] = result[col].where(result[col].isna(), result[col].astype(str))
+    result = coerce_object_columns(result)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     result.to_parquet(output_path, index=False)
@@ -358,4 +307,3 @@ def build_filer_info(
 
 if __name__ == "__main__":
     build_filer_info()
-
