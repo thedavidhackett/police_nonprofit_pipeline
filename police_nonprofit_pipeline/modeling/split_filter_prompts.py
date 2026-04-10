@@ -46,13 +46,6 @@ VAL_SIZE    = 0.10
 TEST_SIZE   = 0.10
 RANDOM_SEED = 42
 
-PROMPT_HEADER = (
-    "Return 1 if the nonprofit primarily supports, advocates for, or benefits "
-    "law enforcement agencies/officers, aids crime prevention, or is sponsored "
-    "by law enforcement. Return 0 otherwise."
-)
-
-
 # ── Google Drive ──────────────────────────────────────────────────────────────
 
 def _copy_to_drive(local_path: Path) -> None:
@@ -66,10 +59,6 @@ def _copy_to_drive(local_path: Path) -> None:
 
 
 # ── Split ─────────────────────────────────────────────────────────────────────
-
-def _prepend_header(prompt: str) -> str:
-    return f"{PROMPT_HEADER}\n{prompt}"
-
 
 def split_prompts(input_path: Path = INPUT_PATH) -> None:
     logger.info(f"Reading {input_path} ...")
@@ -87,8 +76,6 @@ def split_prompts(input_path: Path = INPUT_PATH) -> None:
     df["label"] = raw_labels.replace({v: "1" for v in invalid.unique()}).astype(int)
 
     logger.info(f"  Label distribution: {df['label'].value_counts().to_dict()}")
-
-    df["prompt"] = df["prompt"].apply(_prepend_header)
 
     train, temp = train_test_split(
         df, test_size=(VAL_SIZE + TEST_SIZE), stratify=df["label"], random_state=RANDOM_SEED
