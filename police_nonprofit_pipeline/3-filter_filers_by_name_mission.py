@@ -41,7 +41,7 @@ OUTPUT_PATH = INTERIM_DATA_DIR   / "filer_matches_v1.parquet"
 
 MISSION_CLASSIFIER_REPO  = "thedavidhackett/distilbert-police-mission-statement"
 MISSION_SCORE_THRESHOLD  = 0.98   # require high confidence to keep a mission match
-CLASSIFIER_BATCH_SIZE    = 64
+CLASSIFIER_BATCH_SIZE    = 128
 
 # ── Match terms ───────────────────────────────────────────────────────────────
 
@@ -80,10 +80,10 @@ MISSION_PATTERN = "|".join(MISSION_TERMS)
 
 # ── Mission classifier ────────────────────────────────────────────────────────
 
-def _get_device() -> int:
-    """Return device index for the HF pipeline (-1 = CPU, 0 = first GPU/MPS)."""
+def _get_device() -> str | int:
+    """Return device for the HF pipeline."""
     if torch.backends.mps.is_available():
-        return 0
+        return "mps"
     if torch.cuda.is_available():
         return 0
     return -1
