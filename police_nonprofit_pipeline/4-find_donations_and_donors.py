@@ -44,7 +44,7 @@ import pandas as pd
 from loguru import logger
 
 from police_nonprofit_pipeline.config import INTERIM_DATA_DIR, PROCESSED_DATA_DIR
-from police_nonprofit_pipeline.old.cleaning import clean_ein, clean_recipient_ein
+from police_nonprofit_pipeline.cleaning import clean_ein, clean_recipient_ein
 
 warnings.filterwarnings("ignore", category=UserWarning)  # regex alternation warnings
 
