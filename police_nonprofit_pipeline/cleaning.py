@@ -59,35 +59,44 @@ def clean_string_col(col: pd.Series, name: str) -> pd.Series:
         col = col.mask(canine,  col.str.replace(r'\bK 9\b', ' K9 ',  case=False, regex=True))
     else:
         col = col.pipe(strip_punctuation, colname=name)
-    return col.str.strip().str.upper().str.replace(r'\s+', ' ', regex=True)
+    result = col.str.strip().str.upper().str.replace(r'\s+', ' ', regex=True)
+    if name == 'street':
+        # Normalise all variants of "P.O." to "PO":
+        # strip_punctuation turns "P.O." → "P O"; also catch "P 0" (zero) and "P0".
+        result = result.str.replace(r'\bP ?[O0]\b', 'PO', regex=True)
+        # Remove "C/O" (care-of) — strip_punctuation preserves "/" in street fields.
+        result = (
+            result
+            .str.replace(r'\bC/O\b', '', regex=True)
+            .str.replace(r'\s+', ' ', regex=True)
+            .str.strip()
+        )
+    return result
 
 
 # ── Zip code cleaning ──────────────────────────────────────────────────────────
 
 def clean_zipcode(zips: pd.Series) -> pd.Series:
-    """Clean US zip codes; returns 5-digit or ZIP+4 strings, NaN for unrecognised."""
+    """Clean US zip codes; returns 5-digit strings, NaN for unrecognised.
+
+    ZIP+4 codes (e.g. '12345-6789') are truncated to the 5-digit base zip.
+    """
     zips = zips.fillna('').astype(str).str.replace('.0', '', regex=False)
 
-    zip5     = zips.str.split('-').str[0]
-    zipplus4 = zips.str.split('-').str[1]
+    # Take only the base (pre-dash) portion — drops plus4 from dashed ZIP+4s
+    zip5 = zips.str.split('-').str[0]
 
-    # Pad or discard based on length
+    # Discard codes that are too short or 6 digits (foreign postal codes)
     zip5 = zip5.mask(zip5.str.len() < 5, '')
-    zip5 = zip5.mask(zip5.str.len() == 6, '')  # 6-digit codes are foreign
+    zip5 = zip5.mask(zip5.str.len() == 6, '')
 
-    # Undashed 9-digit: extract first 5 as zip5, discard plus4
-    mask9 = zip5.str.len() == 9
-    zip5 = zip5.mask(mask9, zip5.str[:5])
+    # Undashed 9-digit: take first 5
+    zip5 = zip5.mask(zip5.str.len() == 9, zip5.str[:5])
 
+    # Discard anything non-numeric
     zip5 = zip5.mask(~zip5.str.isnumeric() & (zip5 != ''), '')
 
-    # Validate plus4
-    zipplus4 = zipplus4.mask(zipplus4.str.len() != 4, '')
-    zipplus4 = zipplus4.mask(~zipplus4.str.isnumeric() & (zipplus4 != ''), '')
-    zipplus4 = zipplus4.fillna('')
-
-    combined = zip5.where(zipplus4 == '', zip5 + '-' + zipplus4)
-    return combined.mask(combined == '', other=pd.NA)
+    return zip5.mask(zip5 == '', other=pd.NA)
 
 
 # ── Website cleaning ───────────────────────────────────────────────────────────

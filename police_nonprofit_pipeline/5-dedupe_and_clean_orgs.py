@@ -252,6 +252,10 @@ def _apply_manual_address_fixes(orgs: pd.DataFrame) -> pd.DataFrame:
     orgs.loc[mask, "country"] = "USA"
     orgs.loc[mask, "website"] = "shadowwarriorsproject.org"
 
+    mask = (orgs['street'].str.contains('WELLS FARGO BANK'))&(orgs['street'].str.contains('-'))
+
+    orgs.loc[mask, 'street'] = orgs[mask].street.str.split('-', n=1, regex=False).str[1].str.strip()
+
     return orgs
 
 
