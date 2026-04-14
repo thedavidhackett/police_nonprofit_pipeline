@@ -381,7 +381,9 @@ def dedupe_and_clean(
     if CITY_ABRVS_PATH.exists():
         logger.info("  Standardising city names ...")
         city_gen = NameGenerator(pd.read_csv(CITY_ABRVS_PATH))
-        all_orgs["city"] = all_orgs["city"].apply(city_gen.replace_common_orc_misspellings)
+        all_orgs["city"] = all_orgs["city"].apply(
+            lambda x: city_gen.replace_common_orc_misspellings(x) if pd.notna(x) else x
+        )
     else:
         logger.warning(
             f"  Skipping city name standardisation — {CITY_ABRVS_PATH.name} not found"

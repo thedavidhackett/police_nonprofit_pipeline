@@ -20,7 +20,9 @@ def clean_ein(ein: pd.Series) -> pd.Series:
     bad_eins_mask = ~ein.str.contains('-').fillna(True) & (ein.str.len() < EIN_LEN)
     bad_eins = ein.loc[bad_eins_mask]
     ein.loc[bad_eins_mask] = bad_eins.str[0:2] + "-" + bad_eins.str[2:]
-    return ein
+    # Nullify anything that doesn't look like a valid EIN (e.g. bare '-', '00-0000000')
+    valid = ein.str.match(r'^\d{2}-\d{7}$', na=False)
+    return ein.where(valid, other=pd.NA)
 
 
 def clean_recipient_ein(donation_orgs, filer_orgs, recipient_col='ein'):
@@ -71,7 +73,7 @@ def clean_string_col(col: pd.Series, name: str) -> pd.Series:
             .str.replace(r'\s+', ' ', regex=True)
             .str.strip()
         )
-    return result
+    return result.replace('', pd.NA)
 
 
 # ── Zip code cleaning ──────────────────────────────────────────────────────────
