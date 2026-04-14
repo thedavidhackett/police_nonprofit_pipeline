@@ -68,8 +68,10 @@ def get_unique_matches_and_score_similarity(
                 result[f"{comparison_col}_x"], result[f"{comparison_col}_y"]
             )
         ]
+        criteria = (result[[f"{comparison_col}_x", f"{comparison_col}_y"]].fillna("") == "").any(axis=1)
+        result.loc[criteria, "match_score"] = 0
         if min_score > 0:
-            result = result[result["match_score"] >= min_score]
+            result = result[(result["match_score"] >= min_score)]
     else:
         result["match_score"] = pd.Series(dtype=float)
     return result

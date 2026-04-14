@@ -180,12 +180,7 @@ class LongFormNameGenerator(NameGenerator):
                 criteria = (
                     (df['state'] == row['ABBREVIATION']) | df['state'].isna() | (df['state'] == '')
                 ).fillna(False)
-            new_col = new_col.mask(
-                criteria,
-                new_col.where(~criteria).fillna('').str.replace(
-                    rf'\b{row["ABBREVIATION"]}\b', row['NAME'], regex=True
-                ).where(criteria, new_col),
-            )
+
             new_col.loc[criteria] = new_col.loc[criteria].str.replace(
                 rf'\b{row["ABBREVIATION"]}\b', row['NAME'], regex=True
             )

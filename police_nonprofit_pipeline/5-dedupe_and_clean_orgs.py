@@ -353,7 +353,7 @@ def dedupe_and_clean(
         counties = pd.read_csv(COUNTY_FIPS_PATH, sep="|")
         states   = pd.read_csv(STATE_ABRVS_PATH)
         gen = LongFormNameGenerator(abrvs, counties, states)
-        all_orgs["name_long"] = gen.create_long_form_name(all_orgs.fillna(""))
+        all_orgs["name_long"] = gen.create_long_form_name(all_orgs.fillna("")).replace("", pd.NA)
     else:
         missing = [p.name for p in [ABRVS_PATH, COUNTY_FIPS_PATH, STATE_ABRVS_PATH] if not p.exists()]
         logger.warning(
