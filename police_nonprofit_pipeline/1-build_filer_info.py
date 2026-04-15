@@ -2,11 +2,17 @@
 Build raw_filer_info.parquet from filer parquet files.
 
 Reads:  data/raw/filers/{batch}/{form}/*.parquet
-Writes: data/processed/raw_filer_info.parquet
+        data/foundations_old/filers.parquet          (already-processed pairs)
+Writes: data/processed/raw_filer_info.parquet        (new batches only)
 
 New batch/year directories are picked up automatically. File and column
 matching is case-insensitive, and _ListB variants are concatenated in
 before the join without any extra configuration.
+
+Any (batch_year, filing_type) pair already present in foundations_old/filers.parquet
+is skipped — that data has already been extracted and lives in the old file.
+filing_type values in the old file are normalised via normalize_form before
+comparison so that legacy names like F990EZ_UPDATED are handled correctly.
 """
 from __future__ import annotations
 
@@ -28,8 +34,9 @@ from police_nonprofit_pipeline.extraction import (
     read_part,
 )
 
-FILERS_DIR = _PROJ_ROOT / "data" / "raw" / "filers"
-OUTPUT_PATH = _PROJ_ROOT / "data" / "processed" / "raw_filer_info.parquet"
+FILERS_DIR    = _PROJ_ROOT / "data" / "raw" / "filers"
+OLD_FILERS    = _PROJ_ROOT / "data" / "foundations_old" / "filers.parquet"
+OUTPUT_PATH   = _PROJ_ROOT / "data" / "processed" / "raw_filer_info.parquet"
 
 # ── Column schemas ────────────────────────────────────────────────────────────
 # Keys are source column names matched case-insensitively against the file.
@@ -227,6 +234,28 @@ def transform_is_last_return(df: pd.DataFrame) -> pd.DataFrame:
 
 # ── Extraction ────────────────────────────────────────────────────────────────
 
+def load_already_processed(old_filers_path: Path) -> set[tuple[str, str]]:
+    """
+    Return a set of (batch_year, filing_type) pairs from the old filers file.
+    filing_type values are normalised via normalize_form so that legacy names
+    like F990EZ_UPDATED match the canonical F990EZ key used in this script.
+    """
+    if not old_filers_path.exists():
+        logger.warning(f"Old filers file not found at {old_filers_path} — nothing will be skipped")
+        return set()
+
+    old = pd.read_parquet(old_filers_path, columns=["batch_year", "filing_type"])
+    pairs: set[tuple[str, str]] = set()
+    for batch_year, filing_type in old[["batch_year", "filing_type"]].drop_duplicates().itertuples(index=False):
+        normalised = normalize_form(str(filing_type))
+        pairs.add((str(batch_year), normalised if normalised is not None else str(filing_type)))
+
+    logger.info(f"Loaded {len(pairs)} already-processed (batch, filing) pairs from {old_filers_path.name}:")
+    for batch, filing in sorted(pairs):
+        logger.info(f"  skip: {batch}/{filing}")
+    return pairs
+
+
 def find_crosswalk(directory: Path) -> Path | None:
     for p in directory.glob("*.parquet"):
         if p.stem.upper() == "CROSSWALK":
@@ -263,8 +292,10 @@ def read_form_batch(directory: Path, form_type: str, batch_year: str) -> pd.Data
 
 def build_filer_info(
     filers_dir: Path = FILERS_DIR,
+    old_filers: Path = OLD_FILERS,
     output_path: Path = OUTPUT_PATH,
 ) -> None:
+    already_done = load_already_processed(old_filers)
     all_frames = []
 
     for batch_dir in sorted(filers_dir.iterdir()):
@@ -278,6 +309,10 @@ def build_filer_info(
             form_type = normalize_form(form_dir.name)
             if form_type is None:
                 logger.debug(f"Skipping unrecognized directory: {form_dir}")
+                continue
+
+            if (batch_year, form_type) in already_done:
+                logger.info(f"Skipping {batch_year}/{form_dir.name} — already in old filers")
                 continue
 
             logger.info(f"Processing {batch_year}/{form_dir.name}")

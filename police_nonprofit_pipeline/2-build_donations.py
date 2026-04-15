@@ -2,10 +2,14 @@
 Build raw_donation_info.parquet from donation schedule parquet files.
 
 Reads:  data/raw/donations/{batch}/{form}/*.parquet
-Writes: data/processed/raw_donation_info.parquet
+        data/foundations_old/donations.parquet        (already-processed pairs)
+Writes: data/processed/raw_donation_info.parquet      (new batches only)
 
 Writes incrementally (one section at a time) so memory usage is bounded
 by a single section's data rather than the full dataset.
+
+Any (batch_year, filing_type) pair already present in foundations_old/donations.parquet
+is skipped — that data has already been extracted and lives in the old file.
 """
 from __future__ import annotations
 
@@ -28,7 +32,8 @@ from police_nonprofit_pipeline.extraction import (
 )
 
 DONATIONS_DIR = _PROJ_ROOT / "data" / "raw" / "donations"
-OUTPUT_PATH = _PROJ_ROOT / "data" / "processed" / "raw_donation_info.parquet"
+OLD_DONATIONS = _PROJ_ROOT / "data" / "foundations_old" / "donations.parquet"
+OUTPUT_PATH   = _PROJ_ROOT / "data" / "processed" / "raw_donation_info.parquet"
 
 # ── Column schemas ────────────────────────────────────────────────────────────
 
@@ -151,10 +156,30 @@ def prepare_section(
     return pa.Table.from_pandas(df, schema=OUTPUT_SCHEMA, preserve_index=False)
 
 
+def load_already_processed(old_donations_path: Path) -> set[tuple[str, str]]:
+    """Return a set of (batch_year, filing_type) pairs already extracted."""
+    if not old_donations_path.exists():
+        logger.warning(f"Old donations file not found at {old_donations_path} — nothing will be skipped")
+        return set()
+
+    old = pd.read_parquet(old_donations_path, columns=["batch_year", "filing_type"])
+    pairs: set[tuple[str, str]] = set()
+    for batch_year, filing_type in old[["batch_year", "filing_type"]].drop_duplicates().itertuples(index=False):
+        normalised = normalize_form(str(filing_type))
+        pairs.add((str(batch_year), normalised if normalised is not None else str(filing_type)))
+
+    logger.info(f"Loaded {len(pairs)} already-processed (batch, filing) pairs from {old_donations_path.name}:")
+    for batch, filing in sorted(pairs):
+        logger.info(f"  skip: {batch}/{filing}")
+    return pairs
+
+
 def build_donations(
     donations_dir: Path = DONATIONS_DIR,
+    old_donations: Path = OLD_DONATIONS,
     output_path: Path = OUTPUT_PATH,
 ) -> None:
+    already_done = load_already_processed(old_donations)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     writer = pq.ParquetWriter(output_path, OUTPUT_SCHEMA)
@@ -172,6 +197,10 @@ def build_donations(
                 form_type = normalize_form(form_dir.name)
                 if form_type is None:
                     logger.debug(f"Skipping unrecognized directory: {form_dir}")
+                    continue
+
+                if (batch_year, form_type) in already_done:
+                    logger.info(f"Skipping {batch_year}/{form_dir.name} — already in old donations")
                     continue
 
                 for part_pattern, col_schema, section_label in FORM_SCHEMAS[form_type]:
