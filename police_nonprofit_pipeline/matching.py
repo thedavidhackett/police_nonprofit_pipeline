@@ -169,7 +169,8 @@ def get_true_matches(all_pairs: dict[str, pd.DataFrame], id_col: str = "org_id")
     Expected keys: filer_ein, recipient_ein, filer_recipient_ein,
                    exact_place, exact_name_place
 
-    Returns columns: id_x, id_y, match_basis
+    Returns columns: id_x, id_y, match_basis, name_long_x/y, xml_document_id_x/y,
+                     raw_record_type_x/y (when present in input data)
     """
     id_x, id_y = f"{id_col}_x", f"{id_col}_y"
     frames = []
@@ -187,7 +188,16 @@ def get_true_matches(all_pairs: dict[str, pd.DataFrame], id_col: str = "org_id")
     if not frames:
         return pd.DataFrame(columns=[id_x, id_y, "match_basis"])
 
-    return pd.concat(frames)[[id_x, id_y, "match_basis"]].drop_duplicates(subset=[id_x, id_y])
+    result = pd.concat(frames)
+    out_cols = [id_x, id_y, "match_basis"]
+    for c in [
+        "name_long_x", "name_long_y",
+        "xml_document_id_x", "xml_document_id_y",
+        "raw_record_type_x", "raw_record_type_y",
+    ]:
+        if c in result.columns:
+            out_cols.append(c)
+    return result[out_cols].drop_duplicates(subset=[id_x, id_y])
 
 
 def get_eligible_pairs(all_pairs: dict[str, pd.DataFrame], id_col: str = "org_id") -> pd.DataFrame:
@@ -196,8 +206,9 @@ def get_eligible_pairs(all_pairs: dict[str, pd.DataFrame], id_col: str = "org_id
     Expected keys: filer_ein, recipient_ein, filer_recipient_ein, exact_place,
                    state_cbsa, state_county
 
-    Returns columns: id_x, name_x, city_x, state_x, id_y, name_y, city_y, state_y,
-                     match_score, match_basis
+    Returns columns: id_x, name_long_x, city_x, state_x, id_y, name_long_y, city_y, state_y,
+                     match_score, match_basis, xml_document_id_x/y, raw_record_type_x/y
+                     (when present in input data)
     """
     id_x, id_y = f"{id_col}_x", f"{id_col}_y"
     frames = []
@@ -210,23 +221,26 @@ def get_eligible_pairs(all_pairs: dict[str, pd.DataFrame], id_col: str = "org_id
         frames.append(filtered)
 
     if not frames:
-        return pd.DataFrame(columns=[id_x, "name_x", "city_x", "state_x",
-                                     id_y, "name_y", "city_y", "state_y",
+        return pd.DataFrame(columns=[id_x, "name_long_x", "city_x", "state_x",
+                                     id_y, "name_long_y", "city_y", "state_y",
                                      "match_score", "match_basis"])
 
     eligible = pd.concat(frames, ignore_index=True).rename(columns={
         id_x:               "id_x",
         id_y:               "id_y",
-        "name_long_x":      "name_x",
-        "name_long_y":      "name_y",
         "city_name_long_x": "city_x",
         "city_name_long_y": "city_y",
         "city_stabrv_x":    "state_x",
         "city_stabrv_y":    "state_y",
     })
-    return eligible[["id_x", "name_x", "city_x", "state_x",
-                     "id_y", "name_y", "city_y", "state_y",
-                     "match_score", "match_basis"]]
+    base_cols = ["id_x", "name_long_x", "city_x", "state_x",
+                 "id_y", "name_long_y", "city_y", "state_y",
+                 "match_score", "match_basis"]
+    extra = [c for c in [
+        "xml_document_id_x", "xml_document_id_y",
+        "raw_record_type_x", "raw_record_type_y",
+    ] if c in eligible.columns]
+    return eligible[base_cols + extra]
 
 
 # ── Clustering ────────────────────────────────────────────────────────────────

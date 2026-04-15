@@ -13,6 +13,9 @@ logger.info(f"PROJ_ROOT path is: {PROJ_ROOT}")
 DATA_DIR = PROJ_ROOT / "data"
 RAW_DATA_DIR = DATA_DIR / "raw"
 INTERIM_DATA_DIR = DATA_DIR / "interim"
+INTERIM_ORGS_DIR = INTERIM_DATA_DIR / "orgs"
+INTERIM_ADDRESSES_DIR = INTERIM_DATA_DIR / "addresses"
+INTERIM_PAIRS_DIR = INTERIM_DATA_DIR / "org_pairs_and_matches"
 PROCESSED_DATA_DIR = DATA_DIR / "processed"
 EXTERNAL_DATA_DIR = DATA_DIR / "external"
 

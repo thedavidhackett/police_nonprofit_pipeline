@@ -1,9 +1,9 @@
 """
 Join geocoded addresses to the city master list.
 
-Reads:  data/interim/addresses_v1.parquet
-        data/processed/city_master_list  (GeoDataFrame / shapefile)
-Writes: data/interim/addresses_v2.parquet  — addresses with city_id
+Reads:  data/interim/addresses/addresses_v1.parquet
+        data/external/city_master_list_v3  (GeoDataFrame / shapefile)
+Writes: data/interim/addresses/addresses_v2.parquet  — addresses with city_id
 
 Pipeline:
 
@@ -45,13 +45,13 @@ from loguru import logger
 from rapidfuzz import fuzz, process
 from sklearn.neighbors import BallTree
 
-from police_nonprofit_pipeline.config import INTERIM_DATA_DIR, EXTERNAL_DATA_DIR
+from police_nonprofit_pipeline.config import INTERIM_DATA_DIR, EXTERNAL_DATA_DIR, INTERIM_ADDRESSES_DIR
 
 # ── Paths ──────────────────────────────────────────────────────────────────────
 
-ADDRESSES_PATH   = INTERIM_DATA_DIR   / "addresses_v1.parquet"
-CITY_MASTER_PATH = EXTERNAL_DATA_DIR / "city_master_list_v3"
-OUTPUT_PATH      = INTERIM_DATA_DIR   / "addresses_v2.parquet"
+ADDRESSES_PATH   = INTERIM_ADDRESSES_DIR / "addresses_v1.parquet"
+CITY_MASTER_PATH = EXTERNAL_DATA_DIR    / "city_master_list_v3"
+OUTPUT_PATH      = INTERIM_ADDRESSES_DIR / "addresses_v2.parquet"
 
 # SUMLEV codes: 061 = township, 170 = consolidated city
 SUMLEV_TOWNSHIP         = "061"

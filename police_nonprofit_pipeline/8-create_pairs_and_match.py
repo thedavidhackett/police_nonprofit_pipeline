@@ -1,12 +1,12 @@
 """
 Create org match pairs and apply score thresholds.
 
-Reads:  data/interim/cleaned_orgs_v2.parquet
-        data/interim/addresses_v2.parquet
+Reads:  data/interim/orgs/cleaned_orgs_v2.parquet
+        data/interim/addresses/addresses_v2.parquet
         data/external/city_master_list_v3   (GeoDataFrame / shapefile)
         data/external/counties_list_v2      (GeoDataFrame / shapefile; GEOID → CBSAFP crosswalk)
-Writes: data/interim/eligible_pairs.parquet  — candidate pairs for manual review
-        data/interim/org_matches_v1.parquet  — certain/true matches
+Writes: data/interim/org_pairs_and_matches/eligible_pairs.parquet  — candidate pairs for manual review
+        data/interim/org_pairs_and_matches/org_matches_v1.parquet  — certain/true matches
 
 Pipeline (mirrors notebooks 7.1 and 7.5):
 
@@ -60,7 +60,7 @@ import geopandas as gpd
 import pandas as pd
 from loguru import logger
 
-from police_nonprofit_pipeline.config import EXTERNAL_DATA_DIR, INTERIM_DATA_DIR
+from police_nonprofit_pipeline.config import EXTERNAL_DATA_DIR, INTERIM_DATA_DIR, INTERIM_ORGS_DIR, INTERIM_ADDRESSES_DIR, INTERIM_PAIRS_DIR
 from police_nonprofit_pipeline.matching import (
     get_eligible_pairs,
     get_true_matches,
@@ -71,17 +71,17 @@ from police_nonprofit_pipeline.matching import (
 
 # ── Paths ──────────────────────────────────────────────────────────────────────
 
-ORGS_PATH      = INTERIM_DATA_DIR  / "cleaned_orgs_v2.parquet"
-ADDRESSES_PATH = INTERIM_DATA_DIR  / "addresses_v2.parquet"
-CITY_PATH      = EXTERNAL_DATA_DIR / "city_master_list_v3"
-COUNTIES_PATH  = EXTERNAL_DATA_DIR / "counties_list_v2"
+ORGS_PATH      = INTERIM_ORGS_DIR      / "cleaned_orgs_v2.parquet"
+ADDRESSES_PATH = INTERIM_ADDRESSES_DIR / "addresses_v2.parquet"
+CITY_PATH      = EXTERNAL_DATA_DIR     / "city_master_list_v3"
+COUNTIES_PATH  = EXTERNAL_DATA_DIR     / "counties_list_v2"
 
-ELIGIBLE_OUT     = INTERIM_DATA_DIR   / "eligible_pairs.parquet"
-MATCHES_OUT      = INTERIM_DATA_DIR   / "org_matches_v1.parquet"
+ELIGIBLE_OUT   = INTERIM_PAIRS_DIR / "eligible_pairs.parquet"
+MATCHES_OUT    = INTERIM_PAIRS_DIR / "org_matches_v1.parquet"
 
 # Columns kept in the orgs comparison table
 COMPARISON_COLS = [
-    "org_id", "name_long", "street", "ein",
+    "org_id", "xml_document_id", "name_long", "street", "ein",
     "raw_record_type", "city_name_long", "city_stabrv",
     "county_fips", "cbsa",
 ]
@@ -257,7 +257,7 @@ def create_pairs_and_match(
     logger.info(f"  {len(eligible):,} eligible pairs for review")
 
     # ── Write outputs ─────────────────────────────────────────────────────────
-    INTERIM_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    INTERIM_PAIRS_DIR.mkdir(parents=True, exist_ok=True)
 
     true_matches.to_parquet(matches_out, index=False)
     logger.success(f"Wrote {len(true_matches):,} true matches → {matches_out}")

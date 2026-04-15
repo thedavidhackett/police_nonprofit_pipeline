@@ -3,7 +3,7 @@ Deduplicate filer matches and produce a cleaned organization table.
 
 Reads:  data/interim/filer_matches_v2.parquet
         data/interim/donation_matches_v1.parquet
-Writes: data/processed/cleaned_orgs.parquet
+Writes: data/interim/orgs/cleaned_orgs_v1.parquet
 
 Pipeline (mirrors notebooks 4 and 5):
 
@@ -42,6 +42,7 @@ from loguru import logger
 from police_nonprofit_pipeline.config import (
     EXTERNAL_DATA_DIR,
     INTERIM_DATA_DIR,
+    INTERIM_ORGS_DIR,
 )
 from police_nonprofit_pipeline.cleaning import (
     LongFormNameGenerator,
@@ -55,9 +56,9 @@ from police_nonprofit_pipeline.cleaning import (
 
 # ── Paths ──────────────────────────────────────────────────────────────────────
 
-FILER_PATH    = INTERIM_DATA_DIR   / "filer_matches_v2.parquet"
-DONATION_PATH = INTERIM_DATA_DIR   / "donation_matches_v1.parquet"
-OUTPUT_PATH   = INTERIM_DATA_DIR / "cleaned_orgs_v1.parquet"
+FILER_PATH    = INTERIM_DATA_DIR / "filer_matches_v2.parquet"
+DONATION_PATH = INTERIM_DATA_DIR / "donation_matches_v1.parquet"
+OUTPUT_PATH   = INTERIM_ORGS_DIR / "cleaned_orgs_v1.parquet"
 
 ABRVS_PATH       = EXTERNAL_DATA_DIR / "abrvs.csv"
 COUNTY_FIPS_PATH = EXTERNAL_DATA_DIR / "countyfips.txt"

@@ -2,8 +2,8 @@
 Create labeled org match pairs from old_orgs.csv for evaluation.
 
 Reads:  data/external/old_orgs.csv
-Writes: data/interim/labeled_matches.parquet  — certain matches (above exact thresholds)
-        data/interim/labeled_pairs.parquet    — candidate pairs for review (eligible score range)
+Writes: data/interim/org_pairs_and_matches/labeled_matches.parquet  — certain matches (above exact thresholds)
+        data/interim/org_pairs_and_matches/labeled_pairs.parquet    — candidate pairs for review (eligible score range)
 
 Applies the same seven blocking strategies as script 8, then uses the
 composite_id column already present in old_orgs.csv to label each pair:
@@ -15,7 +15,8 @@ labeled_matches columns:
   match_basis, true_match
 
 labeled_pairs columns:
-  id_x/y, name_x/y, city_x/y, state_x/y, match_score, match_basis, true_match
+  id_x/y, xml_document_id_x/y, raw_record_type_x/y, name_long_x/y, city_x/y, state_x/y,
+  match_score, match_basis, true_match
 
 Usage:
     python police_nonprofit_pipeline/modeling/create_labeled_pairs.py
@@ -31,7 +32,7 @@ sys.path.insert(0, str(_PROJ_ROOT))
 import pandas as pd
 from loguru import logger
 
-from police_nonprofit_pipeline.config import EXTERNAL_DATA_DIR, INTERIM_DATA_DIR
+from police_nonprofit_pipeline.config import EXTERNAL_DATA_DIR, INTERIM_DATA_DIR, INTERIM_PAIRS_DIR
 from police_nonprofit_pipeline.matching import (
     ELIGIBLE_THRESHOLDS,
     EXACT_THRESHOLDS,
@@ -44,9 +45,9 @@ from police_nonprofit_pipeline.matching import (
 
 # ── Paths ──────────────────────────────────────────────────────────────────────
 
-INPUT_PATH     = EXTERNAL_DATA_DIR / "old_orgs.csv"
-MATCHES_OUT    = INTERIM_DATA_DIR  / "labeled_matches.parquet"
-PAIRS_OUT      = INTERIM_DATA_DIR  / "labeled_pairs.parquet"
+INPUT_PATH   = EXTERNAL_DATA_DIR / "old_orgs.csv"
+MATCHES_OUT  = INTERIM_PAIRS_DIR / "labeled_matches_old.parquet"
+PAIRS_OUT    = INTERIM_PAIRS_DIR / "labeled_pairs_old.parquet"
 
 COMPARISON_COLS = [
     "org_id", "xml_document_id", "name_long", "ein",
@@ -63,8 +64,8 @@ MATCHES_COLS = [
 ]
 
 PAIRS_COLS = [
-    "id_x", "xml_document_id_x", "raw_record_type_x", "name_x", "city_x", "state_x",
-    "id_y", "xml_document_id_y", "raw_record_type_y", "name_y", "city_y", "state_y",
+    "id_x", "xml_document_id_x", "raw_record_type_x", "name_long_x", "city_x", "state_x",
+    "id_y", "xml_document_id_y", "raw_record_type_y", "name_long_y", "city_y", "state_y",
     "match_score", "match_basis", "true_match",
 ]
 
@@ -221,9 +222,20 @@ def _build_labeled_matches(
         return pd.DataFrame(columns=MATCHES_COLS)
 
     matches = pd.concat(frames, ignore_index=True)
+    # For exact_name_place, name_long is a blocking key so the merge produces a
+    # single unsuffixed column instead of name_long_x/y. Fill the suffixed columns
+    # from it so all rows share a consistent schema.
+    if "name_long" in matches.columns:
+        for suffix in ("_x", "_y"):
+            col = f"name_long{suffix}"
+            if col not in matches.columns:
+                matches[col] = matches["name_long"]
+            else:
+                matches[col] = matches[col].fillna(matches["name_long"])
     matches = _add_true_match(matches, composite_map)
     matches = matches.drop_duplicates(subset=["org_id_x", "org_id_y"])
-    return matches[MATCHES_COLS]
+    present = [c for c in MATCHES_COLS if c in matches.columns]
+    return matches[present]
 
 
 # ── Build labeled pairs (mirrors get_eligible_pairs) ──────────────────────────
@@ -249,8 +261,6 @@ def _build_labeled_pairs(
     pairs = pairs.rename(columns={
         "org_id_x":         "id_x",
         "org_id_y":         "id_y",
-        "name_long_x":      "name_x",
-        "name_long_y":      "name_y",
         "city_name_long_x": "city_x",
         "city_name_long_y": "city_y",
         "city_stabrv_x":    "state_x",
@@ -288,7 +298,7 @@ def create_labeled_pairs(
     pairs = _build_labeled_pairs(all_pairs, composite_map)
     logger.info(f"  {pairs['true_match'].sum():,} true / {(~pairs['true_match']).sum():,} false")
 
-    INTERIM_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    INTERIM_PAIRS_DIR.mkdir(parents=True, exist_ok=True)
     matches.to_parquet(matches_out, index=False)
     logger.success(f"Wrote {len(matches):,} labeled matches → {matches_out}")
     pairs.to_parquet(pairs_out, index=False)

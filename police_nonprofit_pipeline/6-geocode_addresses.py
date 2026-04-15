@@ -1,9 +1,9 @@
 """
 Assign stable IDs and geocode unique addresses from the cleaned org table.
 
-Reads:  data/interim/cleaned_orgs_v1.parquet
-Writes: data/interim/cleaned_orgs_v2.parquet  — orgs with org_id and address_id
-        data/interim/addresses_v1.parquet      — unique addresses with geocode results
+Reads:  data/interim/orgs/cleaned_orgs_v1.parquet
+Writes: data/interim/orgs/cleaned_orgs_v2.parquet       — orgs with org_id and address_id
+        data/interim/addresses/addresses_v1.parquet     — unique addresses with geocode results
 
 Pipeline:
 
@@ -45,13 +45,13 @@ import pgeocode
 from loguru import logger
 from tqdm import tqdm
 
-from police_nonprofit_pipeline.config import INTERIM_DATA_DIR
+from police_nonprofit_pipeline.config import INTERIM_DATA_DIR, INTERIM_ORGS_DIR, INTERIM_ADDRESSES_DIR
 
 # ── Paths ──────────────────────────────────────────────────────────────────────
 
-ORGS_PATH    = INTERIM_DATA_DIR / "cleaned_orgs_v1.parquet"
-ORGS_OUT     = INTERIM_DATA_DIR / "cleaned_orgs_v2.parquet"
-ADDRS_OUT    = INTERIM_DATA_DIR / "addresses_v1.parquet"
+ORGS_PATH    = INTERIM_ORGS_DIR      / "cleaned_orgs_v1.parquet"
+ORGS_OUT     = INTERIM_ORGS_DIR      / "cleaned_orgs_v2.parquet"
+ADDRS_OUT    = INTERIM_ADDRESSES_DIR / "addresses_v1.parquet"
 
 ADDRESS_COLS = ["street", "city", "state", "zip"]
 BATCH_SIZE   = 5000
@@ -229,7 +229,8 @@ def geocode_addresses(
     addresses_out = addresses.merge(geocoded_full, on="address_id", how="left")
 
     # ── Write outputs ─────────────────────────────────────────────────────────
-    INTERIM_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    INTERIM_ORGS_DIR.mkdir(parents=True, exist_ok=True)
+    INTERIM_ADDRESSES_DIR.mkdir(parents=True, exist_ok=True)
 
     orgs.to_parquet(orgs_out, index=False)
     logger.success(f"Wrote {len(orgs):,} org rows → {orgs_out}")
