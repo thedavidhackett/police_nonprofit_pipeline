@@ -78,7 +78,6 @@ OLD_MATCHED_BY_COLS = [
     "matched_by_filer",
     "matched_by_recipient_ein_category",
     "matched_by_recipient_address_category",
-    "matched_by_filer_ein",
 ]
 
 # ── Match terms ───────────────────────────────────────────────────────────────
@@ -223,10 +222,7 @@ def filter_filers(
 
         # Carry over all matched_by columns from the old file (OR per EIN)
         for col in OLD_MATCHED_BY_COLS:
-            if col == "matched_by_filer_ein":
-                part_a[col] = False
-            else:
-                part_a[col] = part_a["ein"].map(ein_flags[col]).fillna(False).astype(bool)
+            part_a[col] = part_a["ein"].map(ein_flags[col]).fillna(False).astype(bool)
 
         part_a["match_is_new"] = False
         logger.info(f"  Part A: {len(part_a):,} rows (known EINs)")
@@ -315,16 +311,33 @@ def filter_filers(
     # ── Part B: EIN expansion ─────────────────────────────────────────────────
     # Expand against ALL of part_b_filers (new + old batches) so that old-batch
     # rows for newly-discovered EINs are included.  Part A EINs are already handled.
+    #
+    # Build per-EIN flags from direct matches so we know *why* each EIN qualified.
+    ein_matched_by_name = (
+        direct_matches[direct_matches["matched_by_name"]]
+        ["ein"].dropna().unique()
+    )
+    ein_matched_by_mission = (
+        direct_matches[direct_matches["matched_by_mission"]]
+        ["ein"].dropna().unique()
+    )
     matched_eins = direct_matches["ein"].dropna().unique()
+
     ein_extras = part_b_filers[
         part_b_filers["ein"].isin(matched_eins)
         & ~(part_b_filers["matched_by_name"] | part_b_filers["matched_by_mission"])
     ].copy()
-    ein_extras["matched_by_filer_ein"] = True
+    ein_extras["matched_by_ein_name"]    = ein_extras["ein"].isin(ein_matched_by_name)
+    ein_extras["matched_by_ein_mission"] = ein_extras["ein"].isin(ein_matched_by_mission)
+
     direct_matches["match_is_new"] = True
     ein_extras["match_is_new"] = True
-    logger.info(f"  {len(ein_extras):,} additional rows pulled in by EIN expansion "
-                f"({(~ein_extras['batch_is_new']).sum():,} from old batches)")
+    logger.info(
+        f"  {len(ein_extras):,} additional rows pulled in by EIN expansion "
+        f"({(~ein_extras['batch_is_new']).sum():,} from old batches; "
+        f"{ein_extras['matched_by_ein_name'].sum():,} by ein_name, "
+        f"{ein_extras['matched_by_ein_mission'].sum():,} by ein_mission)"
+    )
 
     # ── Combine and write ─────────────────────────────────────────────────────
     matches = pd.concat([part_a, direct_matches, ein_extras], ignore_index=True)

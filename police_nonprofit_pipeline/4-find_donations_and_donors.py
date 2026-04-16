@@ -1,32 +1,43 @@
 """
 Find law-enforcement-related donations and expand the filer match set.
 
-Reads:  data/processed/raw_donation_info.parquet
-        data/processed/raw_filer_info.parquet
-        data/interim/filer_matches_v1.parquet
+Reads:  data/processed/raw_donation_info.parquet   (all batches; batch_is_new flag)
+        data/processed/raw_filer_info.parquet        (all batches; batch_is_new flag)
+        data/interim/filer_matches_v1.parquet        (match_is_new flag)
+        data/external/ein_blacklist.csv
 Writes: data/interim/donation_matches_v1.parquet
         data/interim/filer_matches_v2.parquet
 
-Pipeline (mirrors notebooks 3.7 – 3.10):
+Pipeline:
 
-  Stage 1 — Filter donations (3.7)
-    Match raw donations by keyword on recipient_name, cash_purpose,
-    non_cash_purpose. Also flag donations whose xml_document_id belongs to a
-    confirmed filer.
+  Stage A — New donations for old-batch filers
+    Old-batch filers (match_is_new=False) that matched by name, mission,
+    ein_name, or ein_mission have new-batch donations (batch_is_new=True)
+    pulled in.  These are marked matched_by_filer=True.
 
-  Stage 2 — Expand donations by recipient EIN / address (3.8)
+  Stage B — All donations for new filers
+    New filers (match_is_new=True) from filer_matches_v1 have ALL their
+    donations pulled in (both old and new batches).
+    These are marked matched_by_filer=True.
+
+  Stage 1 — Keyword filter on new-batch donations
+    Match raw new-batch donations by keyword on recipient_name, cash_purpose,
+    non_cash_purpose. Donations whose recipient EIN is in the blacklist are
+    removed before further processing.
+
+  Stage 2 — Expand donations by recipient EIN / address
     From keyword-matched donations, collect unique recipient EINs and addresses.
-    Find additional donations sharing those EINs or addresses, then filter with
-    a broader keyword set to keep only relevant ones.
+    Find additional donations (from all batches) sharing those EINs or addresses,
+    then filter with a broader keyword set to keep only relevant ones.
 
-  Stage 3 — Find new filers from donation XML IDs (3.9)
+  Stage 3 — Find new filers from donation XML IDs
     For each donation match type, collect xml_document_ids and pull the
     corresponding filers from raw_filer_info (excluding already-known filers).
 
-  Stage 4 — Find new filers by recipient EIN / address (3.10)
-    Match raw filers against keyword-matched donation recipient EINs and
-    addresses. Filter candidates by name/mission keywords, then EIN-expand.
-    Pull donations for all newly discovered filers.
+  Stage 4 — Find new filers by recipient EIN / address
+    Match ALL raw filers (both batches) against keyword-matched donation
+    recipient EINs and addresses. Filter candidates by name/mission keywords,
+    then EIN-expand. Pull all donations for newly discovered filers.
 
 Usage:
     python police_nonprofit_pipeline/4-find_donations_and_donors.py
@@ -53,6 +64,7 @@ warnings.filterwarnings("ignore", category=UserWarning)  # regex alternation war
 DONATIONS_PATH     = PROCESSED_DATA_DIR / "raw_donation_info.parquet"
 FILERS_PATH        = PROCESSED_DATA_DIR / "raw_filer_info.parquet"
 FILER_MATCHES_PATH = INTERIM_DATA_DIR   / "filer_matches_v1.parquet"
+BLACKLIST_PATH     = _PROJ_ROOT / "data" / "external" / "ein_blacklist.csv"
 
 DONATION_OUT_PATH  = INTERIM_DATA_DIR   / "donation_matches_v1.parquet"
 FILER_OUT_PATH     = INTERIM_DATA_DIR   / "filer_matches_v2.parquet"
@@ -67,9 +79,17 @@ DONATION_ADDR_COLS = [
 ]
 FILER_ADDR_COLS = ["street", "city", "state", "zip"]
 
+# ── Match columns that qualify an old-batch filer for Stage A ─────────────────
+
+OLD_FILER_STAGE_A_COLS = [
+    "matched_by_name",
+    "matched_by_mission",
+    "matched_by_ein_name",
+    "matched_by_ein_mission",
+]
+
 # ── Match terms ───────────────────────────────────────────────────────────────
 
-# Core terms for the initial donation keyword filter (3.7)
 CORE_TERMS = [
     "POLICE",
     "SHERIFF",
@@ -84,7 +104,6 @@ CORE_TERMS = [
     r"(CRIME|CNME)[ -]?STOPPERS?",
 ]
 
-# OCR / transcription typos — word-boundary matched on names only (3.8)
 TYPO_TERMS = [
     "POLICEA", "POLLCE", "POLICED", "POLICEFIRE", "POHCE", "POIICE",
     "POUCE", "POLLICE", "PLICE", "POLTCE", "POLICING", "PLOICE",
@@ -93,7 +112,6 @@ TYPO_TERMS = [
     "LAWENFORCEMENT", "LAW ENFORECMENT", "LAW ENFORECEMENT", "LAW ENORCEMANT",
 ]
 
-# Broader purpose keywords for EIN/address-expanded donations (3.8)
 PURPOSE_EXPANSION_TERMS = [
     r"\bCOPS?\b",
     "OFFICER",
@@ -105,7 +123,6 @@ PURPOSE_EXPANSION_TERMS = [
     "CANINE",
 ]
 
-# Broader name keywords for EIN/address-expanded donations (3.8)
 NAME_EXPANSION_TERMS = [
     r"\bCOPS?\b",
     "OFFICER",
@@ -124,14 +141,12 @@ NAME_EXPANSION_TERMS = [
     r"\bPBA\b",
 ] + [rf"\b{t}\b" for t in TYPO_TERMS]
 
-# Name keywords for newly discovered filers (3.10)
 FILER_NAME_EXPANSION_TERMS = [
     "K9", "CANINE", "OFFICER", "PATROL",
     "00 CLUB", "HUNDRED CLUB", "CRIME", "BLUE", "CHIEFS",
     r"\bPAL\b", r"\bPBA\b", r"\bFOP\b", "TACTICAL",
 ] + [rf"\b{t}\b" for t in TYPO_TERMS]
 
-# Mission keywords for newly discovered filers (3.10)
 FILER_MISSION_EXPANSION_TERMS = [
     "K9", "CANINE", "OFFICER", "PATROL",
     "00 CLUB", "HUNDRED CLUB",
@@ -154,7 +169,6 @@ def _contains(series: pd.Series, pattern: str) -> pd.Series:
 def _address_key(df: pd.DataFrame, cols: list[str]) -> pd.Series:
     """Single composite key for address lookup; NaN if any field is null or empty."""
     complete = (df[cols].notna() & (df[cols] != "")).all(axis=1)
-    # Vectorized concatenation — avoid row-wise agg on large DataFrames
     key = df[cols[0]].fillna("")
     for col in cols[1:]:
         key = key + "|" + df[col].fillna("")
@@ -164,8 +178,34 @@ def _address_key(df: pd.DataFrame, cols: list[str]) -> pd.Series:
 def _prep_eins(donations: pd.DataFrame, filers: pd.DataFrame) -> pd.Series:
     """Clean donation recipient EINs and mask any that equal the filer's own EIN."""
     eins = donations["recipient_ein"].pipe(clean_ein)
-    eins = clean_recipient_ein(donations.assign(recipient_ein=eins), filers[["xml_document_id", "ein"]], "recipient_ein")
+    eins = clean_recipient_ein(
+        donations.assign(recipient_ein=eins),
+        filers[["xml_document_id", "ein"]],
+        "recipient_ein",
+    )
     return eins.mask(eins == "")
+
+
+def _load_blacklist(path: Path) -> set[str]:
+    if not path.exists():
+        logger.warning(f"Blacklist not found at {path} — blacklist step skipped")
+        return set()
+    bl = pd.read_csv(path)
+    eins = bl["ein"].dropna().astype(str).str.strip().tolist()
+    logger.info(f"  Loaded {len(eins):,} blacklisted EINs")
+    return set(eins)
+
+
+def _blank_donation_match_cols(df: pd.DataFrame) -> pd.DataFrame:
+    """Ensure all matched_by_* donation columns exist; fill missing with False."""
+    for col in [
+        "matched_by_recipient_name", "matched_by_cash_purpose",
+        "matched_by_non_cash_purpose", "matched_by_filer",
+        "matched_by_recipient_ein", "matched_by_recipient_address",
+    ]:
+        if col not in df.columns:
+            df[col] = False
+    return df
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────
@@ -175,58 +215,102 @@ def find_donations_and_donors() -> None:
     # ── Load data ─────────────────────────────────────────────────────────────
     logger.info("Loading raw donations ...")
     donations = pd.read_parquet(DONATIONS_PATH)
-    logger.info(f"  {len(donations):,} raw donations")
+    logger.info(f"  {len(donations):,} raw donations "
+                f"({donations['batch_is_new'].sum():,} new-batch)")
 
     logger.info("Loading raw filer info ...")
     filers = pd.read_parquet(FILERS_PATH)
-    logger.info(f"  {len(filers):,} raw filers")
+    logger.info(f"  {len(filers):,} raw filers "
+                f"({filers['batch_is_new'].sum():,} new-batch)")
 
     logger.info("Loading confirmed filer matches ...")
     filer_matches = pd.read_parquet(FILER_MATCHES_PATH)
     known_xmls = set(filer_matches["xml_document_id"].dropna())
-    # Only use directly-matched filers (not EIN-expanded) to flag matched_by_filer
-    # on donations — EIN-expanded rows can include large unrelated orgs that happen
-    # to share an EIN, which would pull in millions of irrelevant donations.
-    direct_match_xmls = set(
-        filer_matches.loc[~filer_matches["matched_by_filer_ein"], "xml_document_id"].dropna()
-    )
+    old_matches = filer_matches[~filer_matches["match_is_new"]]
+    new_matches = filer_matches[filer_matches["match_is_new"]]
     logger.info(
-        f"  {len(filer_matches):,} confirmed filers, {len(known_xmls):,} unique XMLs "
-        f"({len(direct_match_xmls):,} direct matches)"
+        f"  {len(filer_matches):,} confirmed filers "
+        f"({len(old_matches):,} old-batch, {len(new_matches):,} new)"
     )
 
+    logger.info("Loading EIN blacklist ...")
+    blacklist = _load_blacklist(BLACKLIST_PATH)
 
-    # ── Stage 1: Filter donations by keyword + known filer XMLs (3.7) ─────────
-    logger.info("Stage 1: Filtering donations by keyword and known filer XMLs ...")
+    new_batch_donations = donations[donations["batch_is_new"]]
 
-    donations["matched_by_recipient_name"]    = _contains(donations["recipient_name"], CORE_PATTERN)
-    donations["matched_by_cash_purpose"]      = _contains(donations["cash_purpose"],   CORE_PATTERN)
-    donations["matched_by_non_cash_purpose"]  = _contains(donations["non_cash_purpose"], CORE_PATTERN)
-    donations["matched_by_filer"]             = donations["xml_document_id"].isin(direct_match_xmls)
+    # ── Stage A: new donations for old-batch filers ───────────────────────────
+    logger.info("Stage A: pulling new-batch donations for old-batch filers ...")
 
-    match_cols = [
-        "matched_by_recipient_name", "matched_by_cash_purpose",
-        "matched_by_non_cash_purpose", "matched_by_filer",
-    ]
-    donation_matches = donations[donations[match_cols].any(axis=1)].copy()
-    logger.info(f"  {len(donation_matches):,} donations matched")
+    stage_a_cols = [c for c in OLD_FILER_STAGE_A_COLS if c in old_matches.columns]
+    stage_a_filer_mask = old_matches[stage_a_cols].any(axis=1)
+    stage_a_xmls = set(old_matches.loc[stage_a_filer_mask, "xml_document_id"].dropna())
+    logger.info(f"  {len(stage_a_xmls):,} old-batch filer XMLs qualified for Stage A")
 
-    # ── Stage 2: Expand by keyword-matched recipient EIN / address (3.8) ──────
-    logger.info("Stage 2: Expanding donations by recipient EIN and address ...")
+    stage_a = new_batch_donations[
+        new_batch_donations["xml_document_id"].isin(stage_a_xmls)
+    ].copy()
+    stage_a = _blank_donation_match_cols(stage_a)
+    stage_a["matched_by_filer"] = True
+    logger.info(f"  {len(stage_a):,} new-batch donations from old-batch filers")
 
-    donation_matches["recipient_ein"] = _prep_eins(donation_matches, filers)
+    # ── Stage B: all donations for new filers ─────────────────────────────────
+    logger.info("Stage B: pulling all donations for new filers ...")
 
-    keyword_mask = donation_matches[[
+    new_filer_xmls = set(new_matches["xml_document_id"].dropna())
+    stage_b = donations[donations["xml_document_id"].isin(new_filer_xmls)].copy()
+    stage_b = _blank_donation_match_cols(stage_b)
+    stage_b["matched_by_filer"] = True
+    logger.info(f"  {len(stage_b):,} donations from new filers")
+
+    already_matched_ids = set(stage_a["id"]) | set(stage_b["id"])
+
+    # ── Stage 1: keyword filter on new-batch donations ────────────────────────
+    logger.info("Stage 1: keyword-filtering new-batch donations ...")
+
+    stage1_pool = new_batch_donations[
+        ~new_batch_donations["id"].isin(already_matched_ids)
+    ].copy()
+
+    stage1_pool["matched_by_recipient_name"]   = _contains(stage1_pool["recipient_name"],   CORE_PATTERN)
+    stage1_pool["matched_by_cash_purpose"]     = _contains(stage1_pool["cash_purpose"],     CORE_PATTERN)
+    stage1_pool["matched_by_non_cash_purpose"] = _contains(stage1_pool["non_cash_purpose"], CORE_PATTERN)
+    stage1_pool["matched_by_filer"]            = False
+
+    keyword_match_cols = [
         "matched_by_recipient_name", "matched_by_cash_purpose", "matched_by_non_cash_purpose",
-    ]].any(axis=1)
-    keyword_donations = donation_matches[keyword_mask]
+    ]
+    keyword_matched = stage1_pool[stage1_pool[keyword_match_cols].any(axis=1)].copy()
+    logger.info(f"  {len(keyword_matched):,} donations matched by keyword")
 
-    match_eins      = {e for e in keyword_donations["recipient_ein"].dropna() if e}
-    match_addr_keys = {a for a in _address_key(keyword_donations, DONATION_ADDR_COLS).dropna() if a}
+    # Blacklist filter: remove keyword-matched donations with a blacklisted recipient EIN
+    if blacklist:
+        cleaned_eins = keyword_matched["recipient_ein"].pipe(clean_ein)
+        blacklisted = cleaned_eins.isin(blacklist)
+        keyword_matched = keyword_matched[~blacklisted]
+        logger.info(
+            f"  {blacklisted.sum():,} donations removed by EIN blacklist; "
+            f"{len(keyword_matched):,} remain"
+        )
+
+    donation_matches = pd.concat([stage_a, stage_b, keyword_matched], ignore_index=True)
+    logger.info(f"  {len(donation_matches):,} total donation matches after Stage 1")
+
+    # ── Stage 2: expand by keyword-matched recipient EIN / address ────────────
+    logger.info("Stage 2: expanding donations by recipient EIN and address ...")
+
+    # Clean EINs on keyword-matched subset only (expensive cross-reference)
+    keyword_matched_with_eins = keyword_matched.copy()
+    keyword_matched_with_eins["recipient_ein"] = _prep_eins(keyword_matched_with_eins, filers)
+
+    match_eins = {
+        e for e in keyword_matched_with_eins["recipient_ein"].dropna() if e
+    }
+    match_addr_keys = {
+        a for a in _address_key(keyword_matched_with_eins, DONATION_ADDR_COLS).dropna() if a
+    }
     logger.info(f"  Searching {len(match_eins):,} EINs and {len(match_addr_keys):,} addresses")
 
-    # For the full-dataset scan we only need EIN format consistency for set
-    # lookup — skip the expensive clean_recipient_ein cross-reference.
+    # Search all donations (both batches) for EIN/address hits
     ein_hit  = donations["recipient_ein"].pipe(clean_ein).isin(match_eins)
     donations["_addr_key"] = _address_key(donations, DONATION_ADDR_COLS)
     addr_hit = donations["_addr_key"].isin(match_addr_keys)
@@ -236,7 +320,6 @@ def find_donations_and_donors() -> None:
     new_donations["matched_by_recipient_ein"]     = ein_hit[new_mask]
     new_donations["matched_by_recipient_address"] = addr_hit[new_mask]
 
-    # Filter with broader keywords for relevance
     purpose_relevant = (
         _contains(new_donations["cash_purpose"],     PURPOSE_EXPANSION_PATTERN) |
         _contains(new_donations["non_cash_purpose"], PURPOSE_EXPANSION_PATTERN)
@@ -249,10 +332,10 @@ def find_donations_and_donors() -> None:
     for col in [c for c in donation_matches.columns if c.startswith("matched_by")]:
         donation_matches[col] = donation_matches[col].fillna(False)
     donations.drop(columns=["_addr_key"], inplace=True)
-    logger.info(f"  {len(donation_matches):,} total donation matches after stage 2")
+    logger.info(f"  {len(donation_matches):,} total donation matches after Stage 2")
 
-    # ── Stage 3: Find new filers from donation XML IDs (3.9) ──────────────────
-    logger.info("Stage 3: Finding new filers by donation xml_document_id ...")
+    # ── Stage 3: find new filers from donation XML IDs ────────────────────────
+    logger.info("Stage 3: finding new filers by donation xml_document_id ...")
 
     def _xml_set(col: str) -> set:
         mask = donation_matches.get(col, pd.Series(False, index=donation_matches.index))
@@ -273,11 +356,12 @@ def find_donations_and_donors() -> None:
     new_filers_xml = new_filers_xml[new_filers_xml[list(xml_by_type)].any(axis=1)].copy()
     logger.info(f"  {len(new_filers_xml):,} new filers found via donation XML IDs")
 
-    # ── Stage 4: Find new filers by recipient EIN / address (3.10) ────────────
-    logger.info("Stage 4: Finding new filers by recipient EIN and address ...")
+    # ── Stage 4: find new filers by recipient EIN / address ───────────────────
+    logger.info("Stage 4: finding new filers by recipient EIN and address ...")
 
-    found_xmls     = known_xmls | set(new_filers_xml["xml_document_id"].dropna())
-    remaining      = filers[~filers["xml_document_id"].isin(found_xmls)].copy()
+    # Search ALL filers (both old and new batches) not already known
+    found_xmls = known_xmls | set(new_filers_xml["xml_document_id"].dropna())
+    remaining  = filers[~filers["xml_document_id"].isin(found_xmls)].copy()
     remaining["_addr_key"] = _address_key(remaining, FILER_ADDR_COLS)
 
     filer_ein_hit  = remaining["ein"].pipe(clean_ein).isin(match_eins)
@@ -285,7 +369,10 @@ def find_donations_and_donors() -> None:
     candidates     = remaining[filer_ein_hit | filer_addr_hit].copy()
     candidates["matched_by_recipient_ein"]     = filer_ein_hit[candidates.index]
     candidates["matched_by_recipient_address"] = filer_addr_hit[candidates.index]
-    logger.info(f"  {len(candidates):,} filer candidates by EIN/address")
+    logger.info(
+        f"  {len(candidates):,} filer candidates by EIN/address "
+        f"({(~candidates['batch_is_new']).sum():,} from old batches)"
+    )
 
     # Filter by broader name / mission keywords
     combined_name = (
@@ -300,35 +387,37 @@ def find_donations_and_donors() -> None:
     candidates["matched_by_mission"] = mission_relevant[candidates.index]
     logger.info(f"  {len(candidates):,} candidates after keyword filter")
 
-    # EIN-expand candidates
+    # EIN-expand candidates (searching all filers, both batches)
     candidate_eins = {e for e in candidates["ein"].pipe(clean_ein).dropna() if e}
     all_found_xmls = found_xmls | set(candidates["xml_document_id"].dropna())
     ein_extras = filers[
         filers["ein"].pipe(clean_ein).isin(candidate_eins) &
         ~filers["xml_document_id"].isin(all_found_xmls)
     ].copy()
-    ein_extras["matched_by_ein_name"]    = False
-    ein_extras["matched_by_ein_mission"] = True
+    # Build per-EIN flags from candidates so expanded rows know why their EIN qualified
+    cand_eins_by_name    = set(candidates.loc[candidates["matched_by_name"],    "ein"].pipe(clean_ein).dropna())
+    cand_eins_by_mission = set(candidates.loc[candidates["matched_by_mission"], "ein"].pipe(clean_ein).dropna())
+    ein_extras_cleaned   = ein_extras["ein"].pipe(clean_ein)
+    ein_extras["matched_by_ein_name"]    = ein_extras_cleaned.isin(cand_eins_by_name)
+    ein_extras["matched_by_ein_mission"] = ein_extras_cleaned.isin(cand_eins_by_mission)
     logger.info(f"  {len(ein_extras):,} additional filers via EIN expansion")
 
     new_filers_recip = pd.concat(
         [candidates, ein_extras], ignore_index=True
     ).drop(columns=["_addr_key"], errors="ignore")
 
-    # Pull donations for all new filers
-    all_new_filers = pd.concat([new_filers_xml, new_filers_recip], ignore_index=True)
-    candidate_filer_xmls = set(new_filers_recip["xml_document_id"].dropna())
+    # Pull ALL donations for newly discovered filers (both batches)
+    all_new_filers        = pd.concat([new_filers_xml, new_filers_recip], ignore_index=True)
+    candidate_filer_xmls  = set(new_filers_recip["xml_document_id"].dropna())
+    existing_ids          = set(donation_matches["id"])
 
-    existing_ids = set(donation_matches["id"])
     new_filer_donations = donations[
         donations["xml_document_id"].isin(candidate_filer_xmls) &
         ~donations["id"].isin(existing_ids)
     ].copy()
-    new_filer_donations["matched_by_filer"]             = True
-    new_filer_donations["matched_by_recipient_name"]    = False
-    new_filer_donations["matched_by_cash_purpose"]      = False
-    new_filer_donations["matched_by_non_cash_purpose"]  = False
-    logger.info(f"  {len(new_filer_donations):,} additional donations from new filers")
+    new_filer_donations = _blank_donation_match_cols(new_filer_donations)
+    new_filer_donations["matched_by_filer"] = True
+    logger.info(f"  {len(new_filer_donations):,} additional donations from Stage 4 filers")
 
     donation_matches = pd.concat([donation_matches, new_filer_donations], ignore_index=True)
     for col in [c for c in donation_matches.columns if c.startswith("matched_by")]:
