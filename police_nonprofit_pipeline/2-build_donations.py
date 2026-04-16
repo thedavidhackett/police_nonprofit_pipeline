@@ -1,15 +1,16 @@
 """
 Build raw_donation_info.parquet from donation schedule parquet files.
 
-Reads:  data/raw/donations/{batch}/{form}/*.parquet
-        data/foundations_old/donations.parquet        (already-processed pairs)
-Writes: data/processed/raw_donation_info.parquet      (new batches only)
+Reads:  data/raw/donations/{batch}/{form}/*.parquet   (all batches)
+        data/foundations_old/donations.parquet         (to identify old vs new batches)
+Writes: data/processed/raw_donation_info.parquet       (all batches)
 
 Writes incrementally (one section at a time) so memory usage is bounded
 by a single section's data rather than the full dataset.
 
-Any (batch_year, filing_type) pair already present in foundations_old/donations.parquet
-is skipped — that data has already been extracted and lives in the old file.
+All batches are extracted.  A boolean column `batch_is_new` is set to True
+for (batch_year, filing_type) pairs NOT already present in
+foundations_old/donations.parquet, and False otherwise.
 """
 from __future__ import annotations
 
@@ -127,13 +128,15 @@ OUTPUT_SCHEMA = pa.schema([
     pa.field("filing_type",              pa.string()),
     pa.field("filing_section",           pa.string()),
     pa.field("id",                       pa.string()),
+    pa.field("batch_is_new",             pa.bool_()),
 ])
 
 OUTPUT_COLS = [f.name for f in OUTPUT_SCHEMA]
 
 
 def prepare_section(
-    df: pd.DataFrame, batch_year: str, form_type: str, section_label: str
+    df: pd.DataFrame, batch_year: str, form_type: str, section_label: str,
+    batch_is_new: bool = True,
 ) -> pa.Table:
     """Label, fill missing columns, coerce types, and convert to an Arrow table."""
     df["batch_year"] = batch_year
@@ -141,25 +144,30 @@ def prepare_section(
     df["filing_section"] = section_label
     df["id"] = [str(uuid4()) for _ in range(len(df))]
 
-    for col in OUTPUT_COLS:
+    string_cols = [c for c in OUTPUT_COLS if c != "batch_is_new"]
+    for col in string_cols:
         if col not in df.columns:
             df[col] = pd.NA
 
-    df = df[OUTPUT_COLS]
+    df = df[string_cols]
 
-    # Cast every column to nullable string regardless of source dtype,
+    # Cast every string column to nullable string regardless of source dtype,
     # since the output schema is all-string and source files may have
     # integer/float columns (e.g. grant_id as int32).
     for col in df.columns:
         df[col] = df[col].where(df[col].isna(), df[col].astype(str))
 
+    # Set batch_is_new after string casting so it stays boolean
+    df["batch_is_new"] = batch_is_new
+
     return pa.Table.from_pandas(df, schema=OUTPUT_SCHEMA, preserve_index=False)
 
 
-def load_already_processed(old_donations_path: Path) -> set[tuple[str, str]]:
-    """Return a set of (batch_year, filing_type) pairs already extracted."""
+def load_old_batch_pairs(old_donations_path: Path) -> set[tuple[str, str]]:
+    """Return a set of (batch_year, filing_type) pairs already in the old donations file.
+    These batches are marked batch_is_new=False but are still extracted."""
     if not old_donations_path.exists():
-        logger.warning(f"Old donations file not found at {old_donations_path} — nothing will be skipped")
+        logger.warning(f"Old donations file not found at {old_donations_path} — all batches marked new")
         return set()
 
     old = pd.read_parquet(old_donations_path, columns=["batch_year", "filing_type"])
@@ -168,9 +176,7 @@ def load_already_processed(old_donations_path: Path) -> set[tuple[str, str]]:
         normalised = normalize_form(str(filing_type))
         pairs.add((str(batch_year), normalised if normalised is not None else str(filing_type)))
 
-    logger.info(f"Loaded {len(pairs)} already-processed (batch, filing) pairs from {old_donations_path.name}:")
-    for batch, filing in sorted(pairs):
-        logger.info(f"  skip: {batch}/{filing}")
+    logger.info(f"Loaded {len(pairs)} old (batch, filing) pairs from {old_donations_path.name} — will be marked batch_is_new=False")
     return pairs
 
 
@@ -179,7 +185,7 @@ def build_donations(
     old_donations: Path = OLD_DONATIONS,
     output_path: Path = OUTPUT_PATH,
 ) -> None:
-    already_done = load_already_processed(old_donations)
+    old_pairs = load_old_batch_pairs(old_donations)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     writer = pq.ParquetWriter(output_path, OUTPUT_SCHEMA)
@@ -199,9 +205,7 @@ def build_donations(
                     logger.debug(f"Skipping unrecognized directory: {form_dir}")
                     continue
 
-                if (batch_year, form_type) in already_done:
-                    logger.info(f"Skipping {batch_year}/{form_dir.name} — already in old donations")
-                    continue
+                is_new = (batch_year, form_type) not in old_pairs
 
                 for part_pattern, col_schema, section_label in FORM_SCHEMAS[form_type]:
                     df = read_part(form_dir, part_pattern, col_schema)
@@ -209,9 +213,10 @@ def build_donations(
                         continue
 
                     logger.info(
-                        f"{batch_year}/{form_dir.name} — {section_label}: {len(df):,} rows"
+                        f"{batch_year}/{form_dir.name} — {section_label}: {len(df):,} rows "
+                        f"(batch_is_new={is_new})"
                     )
-                    table = prepare_section(df, batch_year, form_type, section_label)
+                    table = prepare_section(df, batch_year, form_type, section_label, batch_is_new=is_new)
                     writer.write_table(table)
                     total_rows += len(table)
 

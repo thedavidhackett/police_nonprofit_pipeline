@@ -1,18 +1,19 @@
 """
 Build raw_filer_info.parquet from filer parquet files.
 
-Reads:  data/raw/filers/{batch}/{form}/*.parquet
-        data/foundations_old/filers.parquet          (already-processed pairs)
-Writes: data/processed/raw_filer_info.parquet        (new batches only)
+Reads:  data/raw/filers/{batch}/{form}/*.parquet      (all batches)
+        data/foundations_old/filers.parquet            (to identify old vs new batches)
+Writes: data/processed/raw_filer_info.parquet          (all batches)
+
+All batches are extracted.  A boolean column `batch_is_new` is set to True
+for (batch_year, filing_type) pairs NOT already present in
+foundations_old/filers.parquet, and False otherwise.  Step 3 uses this flag
+to limit name/mission keyword matching to new batches while still allowing
+EIN expansion to reach back into old-batch rows for newly-discovered EINs.
 
 New batch/year directories are picked up automatically. File and column
 matching is case-insensitive, and _ListB variants are concatenated in
 before the join without any extra configuration.
-
-Any (batch_year, filing_type) pair already present in foundations_old/filers.parquet
-is skipped — that data has already been extracted and lives in the old file.
-filing_type values in the old file are normalised via normalize_form before
-comparison so that legacy names like F990EZ_UPDATED are handled correctly.
 """
 from __future__ import annotations
 
@@ -234,14 +235,15 @@ def transform_is_last_return(df: pd.DataFrame) -> pd.DataFrame:
 
 # ── Extraction ────────────────────────────────────────────────────────────────
 
-def load_already_processed(old_filers_path: Path) -> set[tuple[str, str]]:
+def load_old_batch_pairs(old_filers_path: Path) -> set[tuple[str, str]]:
     """
-    Return a set of (batch_year, filing_type) pairs from the old filers file.
-    filing_type values are normalised via normalize_form so that legacy names
-    like F990EZ_UPDATED match the canonical F990EZ key used in this script.
+    Return a set of (batch_year, filing_type) pairs already present in the old
+    filers file.  These batches are marked batch_is_new=False in the output but
+    are still extracted so that EIN expansion in step 3 has full coverage.
+    filing_type values are normalised via normalize_form.
     """
     if not old_filers_path.exists():
-        logger.warning(f"Old filers file not found at {old_filers_path} — nothing will be skipped")
+        logger.warning(f"Old filers file not found at {old_filers_path} — all batches marked new")
         return set()
 
     old = pd.read_parquet(old_filers_path, columns=["batch_year", "filing_type"])
@@ -250,9 +252,7 @@ def load_already_processed(old_filers_path: Path) -> set[tuple[str, str]]:
         normalised = normalize_form(str(filing_type))
         pairs.add((str(batch_year), normalised if normalised is not None else str(filing_type)))
 
-    logger.info(f"Loaded {len(pairs)} already-processed (batch, filing) pairs from {old_filers_path.name}:")
-    for batch, filing in sorted(pairs):
-        logger.info(f"  skip: {batch}/{filing}")
+    logger.info(f"Loaded {len(pairs)} old (batch, filing) pairs from {old_filers_path.name} — will be marked batch_is_new=False")
     return pairs
 
 
@@ -295,7 +295,7 @@ def build_filer_info(
     old_filers: Path = OLD_FILERS,
     output_path: Path = OUTPUT_PATH,
 ) -> None:
-    already_done = load_already_processed(old_filers)
+    old_pairs = load_old_batch_pairs(old_filers)
     all_frames = []
 
     for batch_dir in sorted(filers_dir.iterdir()):
@@ -311,13 +311,11 @@ def build_filer_info(
                 logger.debug(f"Skipping unrecognized directory: {form_dir}")
                 continue
 
-            if (batch_year, form_type) in already_done:
-                logger.info(f"Skipping {batch_year}/{form_dir.name} — already in old filers")
-                continue
-
-            logger.info(f"Processing {batch_year}/{form_dir.name}")
+            is_new = (batch_year, form_type) not in old_pairs
+            logger.info(f"Processing {batch_year}/{form_dir.name} (batch_is_new={is_new})")
             df = read_form_batch(form_dir, form_type, batch_year)
             if df is not None:
+                df["batch_is_new"] = is_new
                 logger.info(f"  → {len(df):,} rows")
                 all_frames.append(df)
 
