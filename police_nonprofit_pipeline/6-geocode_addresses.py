@@ -2,27 +2,32 @@
 Assign stable IDs and geocode unique addresses from the cleaned org table.
 
 Reads:  data/interim/orgs/cleaned_orgs_v1.parquet
+        data/foundations_old/addresses.parquet   (already-geocoded addresses)
 Writes: data/interim/orgs/cleaned_orgs_v2.parquet       — orgs with org_id and address_id
-        data/interim/addresses/addresses_v1.parquet     — unique addresses with geocode results
+        data/interim/addresses/addresses_v1.parquet     — NEW addresses only, with geocode results
 
 Pipeline:
 
   Stage 1 — Assign UUIDs
     Each org row receives a deterministic org_id (keyed on id + raw_record_type).
-    Each unique address (street, city, state, zip) receives a deterministic
-    address_id. The address_id is joined back onto the org table.
+    Each unique address (street, city, state, zip) is matched against
+    foundations_old/addresses.parquet by exact (street, city, state, zip).
+    Matched addresses reuse the old address_id; unmatched addresses receive
+    a new deterministic UUID5. The address_id is joined back onto the org table.
 
   Stage 2 — Geocode via Census API
-    Unique addresses are submitted to the Census Geocoder batch API in chunks
-    of 5,000. returntype='geographies' returns lat/lon plus statefp, countyfp,
-    tract, and block for matched rows.
+    Only new (unmatched) addresses are submitted to the Census Geocoder batch
+    API in chunks of 5,000. returntype='geographies' returns lat/lon plus
+    statefp, countyfp, tract, and block for matched rows.
 
   Stage 3 — ZIP centroid fallback
     Unmatched rows are geocoded to the ZIP code centroid using pgeocode.
     statefp and countyfp are constructed from the pgeocode state abbreviation
     and county FIPS fields. Rows with no usable zip remain ungeocoded.
 
-  All rows receive a geo_precision tag: ADDRESS | ZIP_CENTROID | UNGEOCODED.
+  All new address rows receive a geo_precision tag: ADDRESS | ZIP_CENTROID | UNGEOCODED.
+  addresses_v1.parquet contains only the new addresses; the old and new files
+  will be combined at the end of the pipeline.
 
 Usage:
     python police_nonprofit_pipeline/6-geocode_addresses.py
@@ -49,9 +54,10 @@ from police_nonprofit_pipeline.config import INTERIM_DATA_DIR, INTERIM_ORGS_DIR,
 
 # ── Paths ──────────────────────────────────────────────────────────────────────
 
-ORGS_PATH    = INTERIM_ORGS_DIR      / "cleaned_orgs_v1.parquet"
-ORGS_OUT     = INTERIM_ORGS_DIR      / "cleaned_orgs_v2.parquet"
-ADDRS_OUT    = INTERIM_ADDRESSES_DIR / "addresses_v1.parquet"
+ORGS_PATH        = INTERIM_ORGS_DIR      / "cleaned_orgs_v1.parquet"
+ORGS_OUT         = INTERIM_ORGS_DIR      / "cleaned_orgs_v2.parquet"
+ADDRS_OUT        = INTERIM_ADDRESSES_DIR / "addresses_v1.parquet"
+OLD_ADDRS_PATH   = _PROJ_ROOT / "data" / "foundations_old" / "addresses.parquet"
 
 ADDRESS_COLS = ["street", "city", "state", "zip"]
 BATCH_SIZE   = 5000
@@ -76,27 +82,74 @@ def _make_uuid(key: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_OID, key))
 
 
-def assign_uuids(orgs: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Return (orgs_with_ids, unique_addresses_with_ids)."""
+def _load_old_address_ids(old_path: Path) -> pd.DataFrame | None:
+    """
+    Load old addresses and return a DataFrame keyed on (street, city, state, zip)
+    with an address_id column.  The old file uses 'address' for the street column
+    and 'id' for the address_id.  Values are normalised for matching.
+    """
+    if not old_path.exists():
+        logger.warning(f"Old addresses not found at {old_path} — all addresses will be geocoded")
+        return None
+
+    old = pd.read_parquet(old_path, columns=["id", "address", "city", "state", "zip"])
+    old = old.rename(columns={"id": "address_id", "address": "street"})
+    for col in ADDRESS_COLS:
+        old[col] = old[col].fillna("").str.strip().str.upper()
+    old = old.drop_duplicates(subset=ADDRESS_COLS)
+    logger.info(f"  Loaded {len(old):,} old addresses for lookup")
+    return old[ADDRESS_COLS + ["address_id"]]
+
+
+def assign_uuids(
+    orgs: pd.DataFrame,
+    old_addrs_path: Path = OLD_ADDRS_PATH,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """
+    Return (orgs_with_ids, new_addresses, all_addresses).
+
+    new_addresses  — unique addresses not found in foundations_old; these need geocoding.
+    all_addresses  — all unique addresses with their address_id (old or new).
+    """
     orgs = orgs.copy()
 
-    # Org UUID: id is only unique within each source table, combine with record type
+    # Org UUID
     orgs["org_id"] = (
         orgs["id"].astype(str) + "|" + orgs["raw_record_type"]
     ).apply(_make_uuid)
 
-    # Address UUID: keyed on the four address fields
+    # All unique addresses in the current data (normalised to match old file)
     addresses = orgs[ADDRESS_COLS].drop_duplicates().copy()
-    addresses["address_id"] = (
-        addresses["street"].fillna("") + "|" +
-        addresses["city"].fillna("")   + "|" +
-        addresses["state"].fillna("")  + "|" +
-        addresses["zip"].fillna("")
-    ).apply(_make_uuid)
+    for col in ADDRESS_COLS:
+        addresses[col] = addresses[col].fillna("").str.strip().str.upper()
+
+    # Match against old addresses
+    old_ids = _load_old_address_ids(old_addrs_path)
+    if old_ids is not None:
+        addresses = addresses.merge(old_ids, on=ADDRESS_COLS, how="left")
+        n_known = addresses["address_id"].notna().sum()
+        logger.info(f"  {n_known:,} addresses matched in old file; "
+                    f"{addresses['address_id'].isna().sum():,} are new")
+    else:
+        addresses["address_id"] = pd.NA
+        n_known = 0
+
+    # Assign new UUIDs for addresses not in the old file
+    new_mask = addresses["address_id"].isna()
+    new_key = (
+        addresses.loc[new_mask, "street"].fillna("") + "|" +
+        addresses.loc[new_mask, "city"].fillna("")   + "|" +
+        addresses.loc[new_mask, "state"].fillna("")  + "|" +
+        addresses.loc[new_mask, "zip"].fillna("")
+    )
+    addresses.loc[new_mask, "address_id"] = new_key.apply(_make_uuid)
+
+    new_addresses = addresses[new_mask].copy()
+    logger.info(f"  {len(new_addresses):,} new addresses to geocode")
 
     orgs = orgs.merge(addresses[ADDRESS_COLS + ["address_id"]], on=ADDRESS_COLS, how="left")
 
-    return orgs, addresses
+    return orgs, new_addresses, addresses
 
 
 # ── Stage 2: Census batch geocoding ───────────────────────────────────────────
@@ -185,9 +238,10 @@ def _fallback_zip_centroid(unmatched: pd.DataFrame) -> pd.DataFrame:
 # ── Main ───────────────────────────────────────────────────────────────────────
 
 def geocode_addresses(
-    orgs_path: Path = ORGS_PATH,
-    orgs_out: Path  = ORGS_OUT,
-    addrs_out: Path = ADDRS_OUT,
+    orgs_path: Path      = ORGS_PATH,
+    orgs_out: Path       = ORGS_OUT,
+    addrs_out: Path      = ADDRS_OUT,
+    old_addrs_path: Path = OLD_ADDRS_PATH,
 ) -> None:
 
     logger.info(f"Reading {orgs_path} ...")
@@ -196,37 +250,42 @@ def geocode_addresses(
 
     # ── Stage 1: UUIDs ───────────────────────────────────────────────────────
     logger.info("Stage 1: Assigning UUIDs ...")
-    orgs, addresses = assign_uuids(orgs)
-    logger.info(f"  {len(addresses):,} unique addresses")
+    orgs, new_addresses, all_addresses = assign_uuids(orgs, old_addrs_path)
+    logger.info(f"  {len(all_addresses):,} unique addresses total "
+                f"({len(new_addresses):,} new)")
 
-    # ── Stage 2: Census geocoding ─────────────────────────────────────────────
-    logger.info("Stage 2: Geocoding via Census API ...")
-    geocoded = _geocode_census(addresses)
+    if new_addresses.empty:
+        logger.info("  No new addresses to geocode — skipping stages 2 and 3")
+        addresses_out = new_addresses.copy()
+    else:
+        # ── Stage 2: Census geocoding ─────────────────────────────────────────
+        logger.info("Stage 2: Geocoding new addresses via Census API ...")
+        geocoded = _geocode_census(new_addresses)
 
-    matched   = geocoded[geocoded["match"] == True].copy()
-    unmatched = geocoded[geocoded["match"] == False].copy()
-    logger.info(f"  {len(matched):,} matched  |  {len(unmatched):,} unmatched")
+        matched   = geocoded[geocoded["match"] == True].copy()
+        unmatched = geocoded[geocoded["match"] == False].copy()
+        logger.info(f"  {len(matched):,} matched  |  {len(unmatched):,} unmatched")
 
-    matched["geo_precision"] = "ADDRESS"
+        matched["geo_precision"] = "ADDRESS"
 
-    # ── Stage 3: ZIP centroid fallback ────────────────────────────────────────
-    logger.info("Stage 3: ZIP centroid fallback for unmatched rows ...")
-    unmatched = unmatched.merge(addresses[["address_id", "zip"]], on="address_id", how="left")
-    unmatched = _fallback_zip_centroid(unmatched)
-    unmatched = unmatched.drop(columns=["zip"])
-    unmatched["geo_precision"] = unmatched["matchtype"].map({
-        "ZIP_CENTROID": "ZIP_CENTROID",
-        "No_Zip":       "UNGEOCODED",
-    })
+        # ── Stage 3: ZIP centroid fallback ────────────────────────────────────
+        logger.info("Stage 3: ZIP centroid fallback for unmatched rows ...")
+        unmatched = unmatched.merge(new_addresses[["address_id", "zip"]], on="address_id", how="left")
+        unmatched = _fallback_zip_centroid(unmatched)
+        unmatched = unmatched.drop(columns=["zip"])
+        unmatched["geo_precision"] = unmatched["matchtype"].map({
+            "ZIP_CENTROID": "ZIP_CENTROID",
+            "No_Zip":       "UNGEOCODED",
+        })
 
-    geocoded_full = pd.concat([matched, unmatched], ignore_index=True)
+        geocoded_full = pd.concat([matched, unmatched], ignore_index=True)
 
-    precision_counts = geocoded_full["geo_precision"].value_counts()
-    for label, n in precision_counts.items():
-        logger.info(f"  {label}: {n:,}")
+        precision_counts = geocoded_full["geo_precision"].value_counts()
+        for label, n in precision_counts.items():
+            logger.info(f"  {label}: {n:,}")
 
-    # Merge geocode results back onto addresses to produce the final address table
-    addresses_out = addresses.merge(geocoded_full, on="address_id", how="left")
+        # Merge geocode results back onto new addresses only
+        addresses_out = new_addresses.merge(geocoded_full, on="address_id", how="left")
 
     # ── Write outputs ─────────────────────────────────────────────────────────
     INTERIM_ORGS_DIR.mkdir(parents=True, exist_ok=True)
@@ -236,7 +295,7 @@ def geocode_addresses(
     logger.success(f"Wrote {len(orgs):,} org rows → {orgs_out}")
 
     addresses_out.to_parquet(addrs_out, index=False)
-    logger.success(f"Wrote {len(addresses_out):,} address rows → {addrs_out}")
+    logger.success(f"Wrote {len(addresses_out):,} new address rows → {addrs_out}")
 
 
 if __name__ == "__main__":

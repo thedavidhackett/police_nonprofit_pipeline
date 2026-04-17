@@ -146,6 +146,27 @@ def _dedupe_filers(filers: pd.DataFrame) -> pd.DataFrame:
     to_drop = filers[ein_not_null].duplicated(subset=ein_fy_cols, keep="last")
     filers = filers[~to_drop.reindex(filers.index, fill_value=False)].reset_index(drop=True)
 
+    # Resolve cross-filing-type duplicates: same (ein, fiscal year) filed under
+    # multiple form types (e.g. both F990 and PF990 in a transition year).
+    # Prefer F990 > F990EZ > PF990 — F990 has the most fields.
+    fy_cols = ["ein", "fiscal_year_start", "fiscal_year_end"]
+    cross_type_mask = filers[filers["ein"].notna()].duplicated(subset=fy_cols, keep=False)
+    if cross_type_mask.any():
+        n_cross = cross_type_mask.sum()
+        logger.info(
+            f"  {n_cross:,} rows share (ein, fiscal year) across different filing types "
+            f"— keeping preferred form type (F990 > F990EZ > PF990)"
+        )
+        type_rank = {"F990": 0, "F990EZ": 1, "PF990": 2}
+        filers["_type_rank"] = filers["filing_type"].map(type_rank).fillna(99)
+        filers = (
+            filers
+            .sort_values(["_type_rank"])
+            .drop_duplicates(subset=fy_cols, keep="first")
+            .drop(columns=["_type_rank"])
+            .reset_index(drop=True)
+        )
+
     assert not filers[filers["ein"].notna()].duplicated(
         subset=["ein", "fiscal_year_start", "fiscal_year_end"]
     ).any(), "EIN / fiscal-year duplicates remain after dedup"
