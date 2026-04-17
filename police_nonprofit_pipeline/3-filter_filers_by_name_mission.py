@@ -9,12 +9,11 @@ Writes: data/interim/filer_matches_v1.parquet
 Pipeline:
 
   Part A — already-known EINs:
-    Rows whose EIN appears in foundations_old/filers.parquet are extracted
-    without re-running any filtering.  All matched_by_* columns are carried
-    over from the old file (OR-aggregated per EIN so that a given EIN is
-    marked True if *any* old row had that flag set).  matched_by_filer_ein
-    is set to False for these rows (they were matched by EIN look-up, but
-    that column specifically tracks EIN-expansion from the *new* pipeline).
+    NEW-batch rows whose EIN appears in foundations_old/filers.parquet are
+    extracted without re-running any filtering.  Old-batch rows for these EINs
+    are skipped because they already exist in foundations_old.  All matched_by_*
+    columns are carried over from the old file (OR-aggregated per EIN so that a
+    given EIN is marked True if *any* old row had that flag set).
 
   Part B — new EINs:
     1. Keyword-match on name fields (name, trade_name, dba) and mission —
@@ -217,7 +216,8 @@ def filter_filers(
 
     if ein_flags is not None:
         known_eins = set(ein_flags.index)
-        part_a_mask = filers["ein"].isin(known_eins)
+        # Only new-batch rows for known EINs — old-batch rows are already in foundations_old
+        part_a_mask = filers["ein"].isin(known_eins) & filers["batch_is_new"]
         part_a = filers[part_a_mask].copy()
 
         # Carry over all matched_by columns from the old file (OR per EIN)
@@ -225,16 +225,16 @@ def filter_filers(
             part_a[col] = part_a["ein"].map(ein_flags[col]).fillna(False).astype(bool)
 
         part_a["match_is_new"] = False
-        logger.info(f"  Part A: {len(part_a):,} rows (known EINs)")
+        logger.info(f"  Part A: {len(part_a):,} rows (new-batch filings for known EINs)")
 
-        # Remaining rows go to Part B
-        part_b_filers = filers[~part_a_mask].copy()
+        # Part B gets rows whose EIN is NOT in the old pipeline at all
+        part_b_filers = filers[~filers["ein"].isin(known_eins)].copy()
     else:
         part_a = pd.DataFrame(columns=filers.columns)
         part_a["match_is_new"] = pd.Series(dtype=bool)
         part_b_filers = filers.copy()
 
-    logger.info(f"  Part B input: {len(part_b_filers):,} rows (new EINs, "
+    logger.info(f"  Part B input: {len(part_b_filers):,} rows (EINs not in old pipeline; "
                 f"{part_b_filers['batch_is_new'].sum():,} from new batches)")
 
     # Initialise all matched_by columns to False for Part B rows

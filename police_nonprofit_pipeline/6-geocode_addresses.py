@@ -3,13 +3,13 @@ Assign stable IDs and geocode unique addresses from the cleaned org table.
 
 Reads:  data/interim/orgs/cleaned_orgs_v1.parquet
         data/foundations_old/addresses.parquet   (already-geocoded addresses)
-Writes: data/interim/orgs/cleaned_orgs_v2.parquet       — orgs with org_id and address_id
+        data/external/counties_list_v2           (GEOID → county UUID crosswalk)
+Writes: data/interim/orgs/cleaned_orgs_v2.parquet       — orgs with address_id
         data/interim/addresses/addresses_v1.parquet     — NEW addresses only, with geocode results
 
 Pipeline:
 
   Stage 1 — Assign UUIDs
-    Each org row receives a deterministic org_id (keyed on id + raw_record_type).
     Each unique address (street, city, state, zip) is matched against
     foundations_old/addresses.parquet by exact (street, city, state, zip).
     Matched addresses reuse the old address_id; unmatched addresses receive
@@ -24,6 +24,11 @@ Pipeline:
     Unmatched rows are geocoded to the ZIP code centroid using pgeocode.
     statefp and countyfp are constructed from the pgeocode state abbreviation
     and county FIPS fields. Rows with no usable zip remain ungeocoded.
+
+  Stage 4 — County ID lookup
+    The raw statefp/countyfp from stages 2/3 are joined to the counties shapefile
+    on GEOID to produce a county_id (UUID FK), matching the schema of
+    foundations_old/addresses.parquet. statefp and countyfp are then dropped.
 
   All new address rows receive a geo_precision tag: ADDRESS | ZIP_CENTROID | UNGEOCODED.
   addresses_v1.parquet contains only the new addresses; the old and new files
@@ -45,12 +50,13 @@ _PROJ_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_PROJ_ROOT))
 
 import censusgeocode as cg
+import geopandas as gpd
 import pandas as pd
 import pgeocode
 from loguru import logger
 from tqdm import tqdm
 
-from police_nonprofit_pipeline.config import INTERIM_DATA_DIR, INTERIM_ORGS_DIR, INTERIM_ADDRESSES_DIR
+from police_nonprofit_pipeline.config import EXTERNAL_DATA_DIR, INTERIM_DATA_DIR, INTERIM_ORGS_DIR, INTERIM_ADDRESSES_DIR
 
 # ── Paths ──────────────────────────────────────────────────────────────────────
 
@@ -58,6 +64,7 @@ ORGS_PATH        = INTERIM_ORGS_DIR      / "cleaned_orgs_v1.parquet"
 ORGS_OUT         = INTERIM_ORGS_DIR      / "cleaned_orgs_v2.parquet"
 ADDRS_OUT        = INTERIM_ADDRESSES_DIR / "addresses_v1.parquet"
 OLD_ADDRS_PATH   = _PROJ_ROOT / "data" / "foundations_old" / "addresses.parquet"
+COUNTIES_PATH    = EXTERNAL_DATA_DIR     / "counties_list_v2"
 
 ADDRESS_COLS = ["street", "city", "state", "zip"]
 BATCH_SIZE   = 5000
@@ -112,11 +119,6 @@ def assign_uuids(
     all_addresses  — all unique addresses with their address_id (old or new).
     """
     orgs = orgs.copy()
-
-    # Org UUID
-    orgs["org_id"] = (
-        orgs["id"].astype(str) + "|" + orgs["raw_record_type"]
-    ).apply(_make_uuid)
 
     # All unique addresses in the current data (normalised to match old file)
     addresses = orgs[ADDRESS_COLS].drop_duplicates().copy()
@@ -235,13 +237,41 @@ def _fallback_zip_centroid(unmatched: pd.DataFrame) -> pd.DataFrame:
     return result
 
 
+# ── Stage 4: county UUID lookup ───────────────────────────────────────────────
+
+def _add_county_ids(addresses: pd.DataFrame, counties_path: Path) -> pd.DataFrame:
+    """Replace statefp/countyfp with county_id (UUID FK) from the counties shapefile.
+
+    If statefp/countyfp are absent (e.g. empty new_addresses DataFrame) the
+    county_id column is added as all-NA and the function returns unchanged.
+    """
+    if "statefp" not in addresses.columns or "countyfp" not in addresses.columns:
+        addresses = addresses.copy()
+        addresses["county_id"] = pd.NA
+        return addresses
+
+    county_fips = (
+        addresses["statefp"].fillna("") + addresses["countyfp"].fillna("")
+    ).replace("", pd.NA)
+
+    counties = gpd.read_file(counties_path)[["id", "GEOID"]]
+    counties["GEOID"] = counties["GEOID"].astype(str).str.zfill(5)
+    fips_to_id = counties.set_index("GEOID")["id"].to_dict()
+
+    result = addresses.copy()
+    result["county_id"] = county_fips.map(fips_to_id)
+    result = result.drop(columns=["statefp", "countyfp"])
+    return result
+
+
 # ── Main ───────────────────────────────────────────────────────────────────────
 
 def geocode_addresses(
-    orgs_path: Path      = ORGS_PATH,
-    orgs_out: Path       = ORGS_OUT,
-    addrs_out: Path      = ADDRS_OUT,
-    old_addrs_path: Path = OLD_ADDRS_PATH,
+    orgs_path: Path        = ORGS_PATH,
+    orgs_out: Path         = ORGS_OUT,
+    addrs_out: Path        = ADDRS_OUT,
+    old_addrs_path: Path   = OLD_ADDRS_PATH,
+    counties_path: Path    = COUNTIES_PATH,
 ) -> None:
 
     logger.info(f"Reading {orgs_path} ...")
@@ -286,6 +316,12 @@ def geocode_addresses(
 
         # Merge geocode results back onto new addresses only
         addresses_out = new_addresses.merge(geocoded_full, on="address_id", how="left")
+
+    # ── Stage 4: county UUID lookup ───────────────────────────────────────────
+    logger.info("Stage 4: Joining county_id from counties shapefile ...")
+    addresses_out = _add_county_ids(addresses_out, counties_path)
+    n_county = addresses_out["county_id"].notna().sum()
+    logger.info(f"  {n_county:,} / {len(addresses_out):,} addresses have a county_id")
 
     # ── Write outputs ─────────────────────────────────────────────────────────
     INTERIM_ORGS_DIR.mkdir(parents=True, exist_ok=True)

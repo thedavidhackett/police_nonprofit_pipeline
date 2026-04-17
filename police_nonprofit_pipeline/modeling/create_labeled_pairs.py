@@ -11,7 +11,7 @@ composite_id column already present in old_orgs.csv to label each pair:
   true_match = False otherwise
 
 labeled_matches columns:
-  org_id_x/y, xml_document_id_x/y, raw_record_type_x/y, ein_x/y, name_long_x/y,
+  id_x/y, xml_document_id_x/y, raw_record_type_x/y, ein_x/y, name_long_x/y,
   match_basis, true_match
 
 labeled_pairs columns:
@@ -50,7 +50,7 @@ MATCHES_OUT  = INTERIM_PAIRS_DIR / "labeled_matches_old.parquet"
 PAIRS_OUT    = INTERIM_PAIRS_DIR / "labeled_pairs_old.parquet"
 
 COMPARISON_COLS = [
-    "org_id", "xml_document_id", "name_long", "ein",
+    "id", "xml_document_id", "name_long", "ein",
     "raw_record_type", "city_name_long", "city_stabrv",
     "county_fips", "cbsa",
 ]
@@ -58,8 +58,8 @@ COMPARISON_COLS = [
 DEDUP_COLS = ["name_long", "city_name_long", "city_stabrv", "ein"]
 
 MATCHES_COLS = [
-    "org_id_x", "xml_document_id_x", "raw_record_type_x", "ein_x", "name_long_x",
-    "org_id_y", "xml_document_id_y", "raw_record_type_y", "ein_y", "name_long_y",
+    "id_x", "xml_document_id_x", "raw_record_type_x", "ein_x", "name_long_x",
+    "id_y", "xml_document_id_y", "raw_record_type_y", "ein_y", "name_long_y",
     "match_score", "match_basis", "true_match",
 ]
 
@@ -78,7 +78,6 @@ def _load(path: Path) -> pd.DataFrame:
     logger.info(f"  {len(df):,} rows")
 
     df = df.rename(columns={
-        "id":              "org_id",
         "city_state_abrv": "city_stabrv",
     })
 
@@ -113,17 +112,17 @@ def _create_pairs(orgs: pd.DataFrame) -> dict[str, pd.DataFrame]:
 
     logger.info("Creating EIN-based pairs ...")
     filer_ein = get_unique_matches_and_score_similarity(
-        filers, filers, "ein", "org_id", "name_long"
+        filers, filers, "ein", "id", "name_long"
     )
     logger.info(f"  filer_ein:           {len(filer_ein):,} pairs")
 
     recipient_ein = get_unique_matches_and_score_similarity(
-        recipients, recipients, "ein", "org_id", "name_long"
+        recipients, recipients, "ein", "id", "name_long"
     )
     logger.info(f"  recipient_ein:       {len(recipient_ein):,} pairs")
 
     filer_recipient_ein = get_unique_matches_and_score_similarity(
-        filers, recipients, "ein", "org_id", "name_long"
+        filers, recipients, "ein", "id", "name_long"
     )
     logger.info(f"  filer_recipient_ein: {len(filer_recipient_ein):,} pairs")
 
@@ -134,7 +133,7 @@ def _create_pairs(orgs: pd.DataFrame) -> dict[str, pd.DataFrame]:
         if chunk2.empty:
             continue
         chunk_result = get_unique_matches(
-            chunk1, chunk2, ["name_long", "city_name_long", "city_stabrv"], "org_id"
+            chunk1, chunk2, ["name_long", "city_name_long", "city_stabrv"], "id"
         )
         if not chunk_result.empty:
             exact_name_place_frames.append(chunk_result)
@@ -146,7 +145,7 @@ def _create_pairs(orgs: pd.DataFrame) -> dict[str, pd.DataFrame]:
 
     logger.info("Creating exact place pairs (chunked by state) ...")
     exact_place = get_unique_matches_and_score_similarity_chunked(
-        orgs_sub, no_ein_sub, ["city_name_long", "city_stabrv"], "org_id", "name_long",
+        orgs_sub, no_ein_sub, ["city_name_long", "city_stabrv"], "id", "name_long",
         chunk_col="city_stabrv", min_score=60,
     )
     logger.info(f"  exact_place:         {len(exact_place):,} pairs")
@@ -154,7 +153,7 @@ def _create_pairs(orgs: pd.DataFrame) -> dict[str, pd.DataFrame]:
     logger.info("Creating state+CBSA pairs (chunked by state) ...")
     if orgs["cbsa"].notna().any():
         state_cbsa = get_unique_matches_and_score_similarity_chunked(
-            orgs_sub, no_ein_sub, ["city_stabrv", "cbsa"], "org_id", "name_long",
+            orgs_sub, no_ein_sub, ["city_stabrv", "cbsa"], "id", "name_long",
             chunk_col="city_stabrv", min_score=60,
         )
         if not state_cbsa.empty and "city_name_long_x" in state_cbsa.columns:
@@ -170,7 +169,7 @@ def _create_pairs(orgs: pd.DataFrame) -> dict[str, pd.DataFrame]:
     no_cbsa_sub    = orgs_sub[orgs_sub["cbsa"].isna()]
     no_cbsa_no_ein = no_cbsa_sub[no_cbsa_sub["ein"].isna()]
     state_county = get_unique_matches_and_score_similarity_chunked(
-        no_cbsa_sub, no_cbsa_no_ein, ["city_stabrv", "county_fips"], "org_id", "name_long",
+        no_cbsa_sub, no_cbsa_no_ein, ["city_stabrv", "county_fips"], "id", "name_long",
         chunk_col="city_stabrv", min_score=60,
     )
     if not state_county.empty and "city_name_long_x" in state_county.columns:
@@ -195,7 +194,7 @@ def _create_pairs(orgs: pd.DataFrame) -> dict[str, pd.DataFrame]:
 def _add_true_match(df: pd.DataFrame, composite_map: pd.Series) -> pd.DataFrame:
     df = df.copy()
     df["true_match"] = (
-        df["org_id_x"].map(composite_map) == df["org_id_y"].map(composite_map)
+        df["id_x"].map(composite_map) == df["id_y"].map(composite_map)
     )
     return df
 
@@ -233,7 +232,7 @@ def _build_labeled_matches(
             else:
                 matches[col] = matches[col].fillna(matches["name_long"])
     matches = _add_true_match(matches, composite_map)
-    matches = matches.drop_duplicates(subset=["org_id_x", "org_id_y"])
+    matches = matches.drop_duplicates(subset=["id_x", "id_y"])
     present = [c for c in MATCHES_COLS if c in matches.columns]
     return matches[present]
 
@@ -259,8 +258,8 @@ def _build_labeled_pairs(
     pairs = pd.concat(frames, ignore_index=True)
     pairs = _add_true_match(pairs, composite_map)
     pairs = pairs.rename(columns={
-        "org_id_x":         "id_x",
-        "org_id_y":         "id_y",
+        "id_x":         "id_x",
+        "id_y":         "id_y",
         "city_name_long_x": "city_x",
         "city_name_long_y": "city_y",
         "city_stabrv_x":    "state_x",
@@ -279,7 +278,7 @@ def create_labeled_pairs(
 ) -> None:
     orgs = _load(input_path)
 
-    composite_map = orgs.drop_duplicates("org_id").set_index("org_id")["composite_id"]
+    composite_map = orgs.drop_duplicates("id").set_index("id")["composite_id"]
 
     # Trim to blocking columns only so merged pair DataFrames have no name/city/state
     # columns that would collide with the renamed output columns (name_x, city_x, state_x).

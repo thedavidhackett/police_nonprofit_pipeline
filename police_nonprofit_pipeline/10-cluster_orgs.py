@@ -52,8 +52,8 @@ def _collect_edges(
     edges: list[tuple[str, str]] = []
 
     # Certain matches — all rows are true matches
-    matches = pd.read_parquet(matches_in, columns=["org_id_x", "org_id_y"])
-    edges.extend(zip(matches["org_id_x"], matches["org_id_y"]))
+    matches = pd.read_parquet(matches_in, columns=["id_x", "id_y"])
+    edges.extend(zip(matches["id_x"], matches["id_y"]))
     logger.info(f"  org_matches_v2:           {len(matches):,} edges")
 
     # Human-labeled eligible pairs — keep only true matches
@@ -118,7 +118,7 @@ def cluster_orgs(
     logger.info(f"  {len(orgs):,} orgs")
 
     logger.info("Clustering ...")
-    orgs["composite_id"] = _cluster(orgs["org_id"], edges)
+    orgs["composite_id"] = _cluster(orgs["id"], edges)
 
     INTERIM_ORGS_DIR.mkdir(parents=True, exist_ok=True)
     orgs.to_parquet(orgs_out, index=False)

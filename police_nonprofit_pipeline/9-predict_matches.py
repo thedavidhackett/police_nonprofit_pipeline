@@ -91,7 +91,7 @@ def _build_label_lookup(
     """
     Combine both labeled sources into a canonical_key → true_match dict.
 
-    labeled_matches uses org_id_x/y; labeled_pairs uses id_x/y — both share
+    labeled_matches and labeled_pairs both use id_x/y — both share
     the xml_document_id_x/y, name_long_x/y, raw_record_type_x/y columns needed
     for the canonical key.  If the same pair appears in both sources the
     labeled_matches value takes precedence (it is the higher-confidence label).

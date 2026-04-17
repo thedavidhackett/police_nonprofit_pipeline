@@ -163,7 +163,7 @@ def _normalize_city_cols(df: pd.DataFrame) -> pd.DataFrame:
 
 # ── Match filtering ────────────────────────────────────────────────────────────
 
-def get_true_matches(all_pairs: dict[str, pd.DataFrame], id_col: str = "org_id") -> pd.DataFrame:
+def get_true_matches(all_pairs: dict[str, pd.DataFrame], id_col: str = "id") -> pd.DataFrame:
     """Filter each match type by its exact threshold; return deduped pairs.
 
     Expected keys: filer_ein, recipient_ein, filer_recipient_ein,
@@ -200,7 +200,7 @@ def get_true_matches(all_pairs: dict[str, pd.DataFrame], id_col: str = "org_id")
     return result[out_cols].drop_duplicates(subset=[id_x, id_y])
 
 
-def get_eligible_pairs(all_pairs: dict[str, pd.DataFrame], id_col: str = "org_id") -> pd.DataFrame:
+def get_eligible_pairs(all_pairs: dict[str, pd.DataFrame], id_col: str = "id") -> pd.DataFrame:
     """Filter each match type by its eligible score range; return a unified pairs table.
 
     Expected keys: filer_ein, recipient_ein, filer_recipient_ein, exact_place,
