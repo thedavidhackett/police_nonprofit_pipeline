@@ -5,6 +5,8 @@ Reads:  data/processed/raw_donation_info.parquet   (all batches; batch_is_new fl
         data/processed/raw_filer_info.parquet        (all batches; batch_is_new flag)
         data/interim/filer_matches_v1.parquet        (match_is_new flag)
         data/external/ein_blacklist.csv
+        data/foundations_old/orgs.parquet            (xml_document_ids to exclude from new filer discovery)
+        data/foundations_old/donations.parquet       (grant keys to exclude from new donation matches)
 Writes: data/interim/donation_matches_v1.parquet
         data/interim/filer_matches_v2.parquet
 
@@ -68,6 +70,9 @@ BLACKLIST_PATH     = _PROJ_ROOT / "data" / "external" / "ein_blacklist.csv"
 
 DONATION_OUT_PATH  = INTERIM_DATA_DIR   / "donation_matches_v1.parquet"
 FILER_OUT_PATH     = INTERIM_DATA_DIR   / "filer_matches_v2.parquet"
+
+OLD_ORGS_PATH      = _PROJ_ROOT / "data" / "foundations_old" / "orgs.parquet"
+OLD_DONATIONS_PATH = _PROJ_ROOT / "data" / "foundations_old" / "donations.parquet"
 
 # ── Address columns ───────────────────────────────────────────────────────────
 
@@ -225,13 +230,31 @@ def find_donations_and_donors() -> None:
 
     logger.info("Loading confirmed filer matches ...")
     filer_matches = pd.read_parquet(FILER_MATCHES_PATH)
-    known_xmls = set(filer_matches["xml_document_id"].dropna())
     old_matches = filer_matches[~filer_matches["match_is_new"]]
     new_matches = filer_matches[filer_matches["match_is_new"]]
     logger.info(
         f"  {len(filer_matches):,} confirmed filers "
         f"({len(old_matches):,} old-batch, {len(new_matches):,} new)"
     )
+
+    logger.info("Loading foundations_old orgs and donations (for deduplication) ...")
+    old_org_xmls = set(
+        pd.read_parquet(OLD_ORGS_PATH, columns=["xml_document_id"])
+        ["xml_document_id"].astype(str)
+    )
+    _old_d = pd.read_parquet(OLD_DONATIONS_PATH, columns=["xml_document_id", "grant_id_raw"])
+    old_donation_keys = set(zip(
+        _old_d["xml_document_id"].astype(str),
+        _old_d["grant_id_raw"].astype(str),
+    ))
+    del _old_d
+    logger.info(f"  {len(old_org_xmls):,} old org xml_document_ids to exclude from filer discovery")
+    logger.info(f"  {len(old_donation_keys):,} old donation (xml_document_id, grant_id) keys to exclude")
+
+    # known_xmls: xml_document_ids already handled — either in filer_matches_v1 or
+    # already in foundations_old.  Stages 3 & 4 use this to avoid re-discovering
+    # old-pipeline filers.
+    known_xmls = set(filer_matches["xml_document_id"].dropna()) | old_org_xmls
 
     logger.info("Loading EIN blacklist ...")
     blacklist = _load_blacklist(BLACKLIST_PATH)
@@ -428,6 +451,24 @@ def find_donations_and_donors() -> None:
         all_new_filers[col] = all_new_filers[col].fillna(False)
 
     filer_matches_v2 = pd.concat([filer_matches, all_new_filers], ignore_index=True)
+
+    # ── Deduplicate against foundations_old ───────────────────────────────────
+    # Drop old-batch donations whose (xml_document_id, grant_id) already exists
+    # in foundations_old/donations.parquet — they were processed in the prior run.
+    old_batch_mask = ~donation_matches["batch_is_new"]
+    if old_batch_mask.any():
+        donation_keys = list(zip(
+            donation_matches.loc[old_batch_mask, "xml_document_id"].astype(str),
+            donation_matches.loc[old_batch_mask, "grant_id"].astype(str),
+        ))
+        already_in_old = pd.Series(donation_keys).isin(old_donation_keys).values
+        n_drop = already_in_old.sum()
+        drop_idx = donation_matches.index[old_batch_mask][already_in_old]
+        donation_matches = donation_matches.drop(index=drop_idx)
+        logger.info(
+            f"  Dropped {n_drop:,} old-batch donations already in foundations_old; "
+            f"{len(donation_matches):,} remain"
+        )
 
     # ── Write outputs ──────────────────────────────────────────────────────────
     DONATION_OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
