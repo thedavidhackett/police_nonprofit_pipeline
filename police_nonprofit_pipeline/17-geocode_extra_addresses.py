@@ -533,7 +533,9 @@ def geocode_extra_addresses(
     lobbying.to_parquet(lobbying_out, index=False)
     logger.success(f"Wrote {len(lobbying):,} rows → {lobbying_out}")
 
-    addresses_out.to_parquet(addrs_out, index=False)
+    addresses = pd.read_parquet(NEW_ADDRS_IN)
+
+    pd.concat([addresses, addresses_out]).to_parquet(addrs_out, index=False)
     logger.success(f"Wrote {len(addresses_out):,} new address rows → {addrs_out}")
 
 

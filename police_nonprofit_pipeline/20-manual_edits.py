@@ -90,6 +90,8 @@ def manual_edits(
         composites.at[cid, "sub_category_score"] = None
         logger.info(f"  {composites.at[cid, 'name']}  {old_cat} → Other Foundation")
 
+    composites.loc[composites.name.str.contains("SHERIFFS MEADOW|SHERIFF MEADOW"), 'category_label'] = 'Other Foundation'
+
     composites.to_parquet(composites_out)
     logger.success(f"Wrote {len(composites):,} composites → {composites_out}")
 

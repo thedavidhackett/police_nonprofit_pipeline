@@ -22,7 +22,7 @@ Special cases:
   - achievements: no foundations_old counterpart; written through unchanged.
 
 Reads (new):
-  data/interim/composites/composites_v5.parquet
+  data/interim/composites/composites_v6.parquet
   data/interim/orgs/cleaned_orgs_v4.parquet
   data/interim/addresses/addresses_v3.parquet
   data/interim/board_members_v1.parquet
@@ -112,13 +112,25 @@ def _align_and_concat(old: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
 
 def _combine_composites() -> pd.DataFrame:
     old = pd.read_parquet(FOUNDATIONS_OLD / "composites.parquet")
-    new = pd.read_parquet(INTERIM_COMP / "composites_v5.parquet")
+    new = pd.read_parquet(INTERIM_COMP / "composites_v6.parquet")
+
+    # Join geo_level for old police composites (produced by script 21)
+    old_geo_path = INTERIM_COMP / "old_geo_levels.parquet"
+    if old_geo_path.exists():
+        old_geo = pd.read_parquet(old_geo_path)
+        old = old.merge(old_geo, on="id", how="left")
+    else:
+        logger.warning(
+            "old_geo_levels.parquet not found — run 21-predict_geography.py first. "
+            "geo_level will be null for old composites."
+        )
+        old["geo_level"] = None
 
     # New index is named 'id'; reset to column
     new = new.reset_index()                          # → column 'id'
     new = new.rename(columns={"category_score": "score"})
     # sub_category_score has no old equivalent — dropped by _align_and_concat
-    # low_confidence has no new equivalent — added as null by _align_and_concat
+    # low_confidence / geo_level not in new-only cols → handled by _align_and_concat
 
     return _align_and_concat(old, new)
 
