@@ -337,6 +337,14 @@ def main() -> None:
     ach.to_parquet(out, index=False)
     logger.success(f"  achievements: {len(ach):,} rows → {out}")
 
+    # cities / counties / cbsas: copy from foundations_old as-is
+    for name in ("cities", "counties", "cbsas"):
+        logger.info(f"Copying {name} ...")
+        df = pd.read_parquet(FOUNDATIONS_OLD / f"{name}.parquet")
+        out = OUT_DIR / f"{name}.parquet"
+        df.to_parquet(out, index=False)
+        logger.success(f"  {name}: {len(df):,} rows → {out}")
+
     # Apply final manual composite_id corrections to the combined orgs
     logger.info("Applying final orgs edits ...")
     orgs_path = OUT_DIR / "orgs.parquet"
