@@ -112,7 +112,7 @@ def _align_and_concat(old: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
 
 def _combine_composites() -> pd.DataFrame:
     old = pd.read_parquet(FOUNDATIONS_OLD / "composites.parquet")
-    new = pd.read_parquet(INTERIM_COMP / "composites_v6.parquet")
+    new = pd.read_parquet(INTERIM_COMP / "composites_v7.parquet")
 
     # Join geo_level for old police composites (produced by script 21)
     old_geo_path = INTERIM_COMP / "old_geo_levels.parquet"
@@ -268,7 +268,6 @@ def _combine_donations() -> pd.DataFrame:
 
 def _combine_filers() -> pd.DataFrame:
     old = pd.read_parquet(FOUNDATIONS_OLD / "filers.parquet")
-    old = old.drop(columns=["Unnamed: 0"], errors="ignore")
 
     new = pd.read_parquet(INTERIM / "filer_matches_v3.parquet")
     logger.info(f"  filers: {len(new):,} rows from filer_matches_v3")
@@ -294,6 +293,16 @@ def _combine_filers() -> pd.DataFrame:
         "total_revenue":      "total_revenue_raw",
         "total_expenses":     "total_expenses_raw",
         "nonprofit_type":     "nonprofit_type_raw",
+        "contribution_revenue": "contribution_revenue_raw",
+        "contribution_revenue_prior_year": "contribution_revenue_prior_year_raw",
+        "total_revenue_prior_year": "total_revenue_prior_year_raw",
+        "total_expenses_prior_year": "total_expenses_prior_year_raw",
+        "total_volunteers": "total_volunteers_raw",
+        "total_employees": "total_employees_raw",
+        "government_grant_revenue": "government_grant_revenue_raw",
+        "service_revenue": "service_revenue_raw",
+        "service_revenue_prior_year": "service_revenue_prior_year_raw",
+
     })
     # New-only financial cols / flags → no old equivalents, dropped
     # Old name_raw/ein_raw/street_raw/etc. → added as null
