@@ -30,6 +30,7 @@ def get_propublica_info():
         'exemption_number',
         'subsection_code',
         'affiliation_code',
+        'classification_codes',
         'foundation_code', 
         'activity_codes', 
         'organization_code', 

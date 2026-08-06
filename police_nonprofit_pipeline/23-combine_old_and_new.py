@@ -114,18 +114,6 @@ def _combine_composites() -> pd.DataFrame:
     old = pd.read_parquet(FOUNDATIONS_OLD / "composites.parquet")
     new = pd.read_parquet(INTERIM_COMP / "composites_v7.parquet")
 
-    # Join geo_level for old police composites (produced by script 21)
-    old_geo_path = INTERIM_COMP / "old_geo_levels.parquet"
-    if old_geo_path.exists():
-        old_geo = pd.read_parquet(old_geo_path)
-        old = old.merge(old_geo, on="id", how="left")
-    else:
-        logger.warning(
-            "old_geo_levels.parquet not found — run 21-predict_geography.py first. "
-            "geo_level will be null for old composites."
-        )
-        old["geo_level"] = None
-
     # New index is named 'id'; reset to column
     new = new.reset_index()                          # → column 'id'
     new = new.rename(columns={"category_score": "score"})

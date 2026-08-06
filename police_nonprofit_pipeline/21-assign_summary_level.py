@@ -105,11 +105,25 @@ def assign_summary_levels():
     df.loc[df.sum_level.isna()&police_dept_in_name, 'sum_level'] = 'city'
     df.loc[df.sum_level.isna()&df.name.str.contains(r'CENTRAL TEXAS|CENTRAL INDIANA', regex=True), 'sum_level'] = 'city'
     df.loc[df.sum_level.isna()&has_direction&~has_state_with_direction, 'sum_level'] = 'regional'
-    df.loc[df.sum_level.isna()&df.name.str.contains('CITY|TOWN|MUNICIPAL'), 'sum_level'] = 'city'
+    df.loc[df.sum_level.isna()&df.name.str.contains('CITY|TOWN|MUNICIPAL|VILLE|VILLAGE'), 'sum_level'] = 'city'
     df.loc[df.sum_level.isna()&df.name.str.contains("NYPD|KCPD"), 'sum_level'] = 'city'
     df.loc[df.sum_level.isna()&df.name.str.contains("VALLEY"), 'sum_level'] = 'regional'
-    df.loc[df.sum_level.isna(), 'sum_level'] = 'other_or_unknown'
 
+    abbrv_directions = [
+        "EAST",
+        "NORTH",
+        "WEST",
+        "SOUTH",
+        "MID",
+    ]
+
+    abbrv_direction_names = r'|'.join(map(lambda x : fr'\b{x}\b', abbrv_directions))
+    has_abbrv_direction = df.name.str.contains(abbrv_direction_names, regex=True)
+    df.loc[df.sum_level.isna()&contains_a_state_name&~new_york_in_name&~has_abbrv_direction&~df.name.str.contains('HOWELL|FAIRFIELD'), 'sum_level'] = 'state'
+    df.loc[df.sum_level.isna()&has_abbrv_direction&df.name.str.contains('DAKOTA|CAROLINA|VIRGINIA'), 'sum_level'] = 'state'
+    df.loc[df.sum_level.isna()&df.name.str.contains('METRO'), 'sum_level'] = 'city'
+
+    df.loc[df.sum_level.isna(), 'sum_level'] = 'other_or_unknown'
 
     composites.merge(
         df.loc[:, ['id', 'sum_level']],
